@@ -1,0 +1,292 @@
+"""Navigation, palette and the compact queue preview. No background I/O."""
+import tkinter as tk
+from tkinter import ttk
+from datetime import datetime
+from .clock_ui import format_dt, format_ts
+from . import __version__
+from .store import STATES
+
+BG, PANEL, LINE = "#0e1114", "#181c20", "#2a3137"
+RAIL = "#14191d"
+INK, SOFT, BLUE, GREEN, GOLD = "#edf2f4", "#a5b0b6", "#78adff", "#62d5a4", "#efb86b"
+FONT = "Microsoft YaHei UI"
+
+
+def theme(root, scale):
+    style=ttk.Style(root)
+    style.theme_use("clam")
+    root.configure(bg=BG)
+    for option,value in (("*Text.background","#12171b"),("*Text.foreground",INK),
+                         ("*Text.insertBackground",BLUE),("*Text.selectBackground","#31516c"),
+                         ("*Text.selectForeground","#ffffff"),("*Listbox.background",PANEL),
+                         ("*Listbox.foreground",INK),("*Listbox.selectBackground","#31516c"),
+                         ("*Listbox.selectForeground","#ffffff"),("*Menu.background",PANEL),
+                         ("*Menu.foreground",INK),("*Menu.activeBackground","#2a353d"),
+                         ("*Menu.activeForeground",INK),("*Menu.borderWidth",0),
+                         ("*Toplevel.background",PANEL)):
+        root.option_add(option,value)
+    style.configure(".",font=(FONT,10),background=PANEL,foreground=INK,
+                    bordercolor=LINE,darkcolor=LINE,lightcolor=LINE,focuscolor=BLUE,
+                    fieldbackground="#12171b",arrowcolor=SOFT,insertcolor=INK,
+                    selectforeground="#ffffff",selectbackground="#31516c")
+    style.map(".",foreground=[("disabled","#7d8991")])
+    from .ui_style import buttons
+    buttons(style,scale,INK,BLUE)
+    for item in ("TCheckbutton","TRadiobutton"):
+        style.configure(item,background=PANEL,foreground=INK,
+                        indicatorbackground=BG,indicatorforeground=BG,indicatormargin=5)
+        style.map(item,background=[("active",PANEL)],
+                  foreground=[("disabled",SOFT),("selected",GREEN)],
+                  indicatorbackground=[("selected",GREEN),("active",SOFT)])
+    height=max(16,round(17*scale))
+    def switch_image(enabled,track):
+        width=2*height+round(9*scale)
+        img=tk.PhotoImage(master=root,width=width,height=height)
+        r=height/2
+        for y in range(height):
+            edge=round(r-max(0,r*r-(y+.5-r)**2)**.5)
+            img.put(track,to=(edge,y,height*2-edge,y+1))
+            thumb=(r-2)**2-(y+.5-r)**2
+            if thumb>0:
+                mid=r+height*enabled
+                img.put("#f5f8fa",to=(round(mid-thumb**.5),y,round(mid+thumb**.5),y+1))
+        return img
+    off,on,disabled=root.switch_images=(switch_image(0,"#46525b"),
+                                        switch_image(1,"#168b6d"),
+                                        switch_image(0,"#343d43"))
+    style.element_create("Switch.indicator","image",off,("disabled",disabled),
+                         ("selected",on),sticky="w")
+    style.layout("Switch.TCheckbutton",[("Checkbutton.padding",{"sticky":"nsew","children":[
+        ("Switch.indicator",{"side":"left","sticky":"w"}),
+        ("Checkbutton.focus",{"side":"left","sticky":"w","children":[
+            ("Checkbutton.label",{"sticky":"w"})]})]})])
+    style.configure("Switch.TCheckbutton",background=PANEL,foreground=INK,padding=(2,3))
+    style.map("Switch.TCheckbutton",foreground=[("disabled",SOFT),("selected",GREEN),
+                                                ("!selected",INK)],
+              background=[("active",PANEL)])
+    for item in ("TCombobox","TEntry","TSpinbox"):
+        style.configure(item,padding=6,fieldbackground="#12171b",background="#20272c",
+                        foreground=INK,bordercolor=LINE,arrowcolor=SOFT)
+        style.map(item,fieldbackground=[("readonly","#12171b"),("focus","#151b1f")],
+                  foreground=[("readonly",INK),("disabled",SOFT)],
+                  background=[("active","#2a343b"),("readonly","#20272c")],
+                  bordercolor=[("focus",BLUE)])
+    style.configure("TNotebook",background=BG,bordercolor=LINE,lightcolor=LINE,
+                    darkcolor=LINE,borderwidth=0,tabmargins=(0,0,0,7))
+    style.configure("TNotebook.Tab",padding=(15,9),background="#182127",foreground="#b4c4d0",
+                    focuscolor="#638fb7",bordercolor="#273844",lightcolor="#273844",
+                    darkcolor="#273844",borderwidth=1)
+    style.map("TNotebook.Tab",background=[("selected","#253c51"),("active","#23323f")],
+              foreground=[("selected","#e2f0ff"),("active",INK)],
+              bordercolor=[("selected","#496c8e"),("active","#3e586c")],
+              lightcolor=[("selected","#496c8e")],darkcolor=[("selected","#496c8e")],
+              expand=[("selected",(0,0,0,0))])
+    style.configure("Treeview",font=(FONT,9),rowheight=int(36*scale),borderwidth=0,
+                    background=PANEL,fieldbackground=PANEL,foreground=INK,relief="flat")
+    style.configure("Treeview.Heading",font=(FONT,9,"bold"),background="#141a1e",
+                    foreground=SOFT,padding=(8,8),relief="flat",borderwidth=0)
+    style.map("Treeview.Heading",background=[("active","#252f35")],
+              foreground=[("active",INK)])
+    style.map("Treeview",background=[("selected","#294b6b")],
+              foreground=[("selected","#f4f7fa")])
+    style.configure("TScrollbar",background="#252d32",troughcolor=BG,borderwidth=0,arrowsize=12)
+    style.map("TScrollbar",background=[("active","#4b5b65")])
+    style.configure("TSeparator",background=LINE)
+    for name,tint in (("Five",BLUE),("Week",GREEN),("Low",GOLD)):
+        style.configure(name+".Horizontal.TProgressbar",background=tint,troughcolor=LINE,
+                        borderwidth=0,lightcolor=tint,darkcolor=tint,thickness=8)
+
+
+class Navigation:
+    SELECTED_BG = "#202c35"
+    HOVER_BG = "#1d262c"
+
+    def __init__(self,root,scale,wake):
+        self.active=None
+        self.hovered=None
+        self.items={}
+        self.titles={}
+        self.indicators={}
+        self.icons={}
+        self.scale=scale
+        self.groups={}
+        self.on_change=lambda:None
+        self._notified_selection=None
+        rail=tk.Frame(root,bg=RAIL,padx=10,pady=11)
+        rail.pack(side="left",fill="y")
+        tk.Label(rail,text="CCC",font=(FONT,20,"bold"),fg=BLUE,bg=RAIL).pack(anchor="w",padx=9)
+        tk.Label(rail,text=__version__,font=(FONT,9),fg=SOFT,bg=RAIL).pack(anchor="w",padx=9,pady=(0,16))
+        self.rail=rail
+        body=tk.Frame(root,bg=BG,padx=20,pady=16)
+        body.pack(fill="both",expand=True)
+        top=tk.Frame(body,bg=BG)
+        top.pack(fill="x",pady=(0,16))
+        self.heading=tk.Label(top,bg=BG,fg=INK,font=(FONT,16,"bold"))
+        refresh=ttk.Button(top,text="刷新额度",style="Quiet.TButton",command=lambda:wake(True))
+        self.health=tk.Label(top,bg=BG,fg=SOFT,font=(FONT,9),anchor="w",justify="left")
+        top.columnconfigure(1,weight=1)
+        self.heading.grid(row=0,column=0,sticky="w")
+        refresh.grid(row=0,column=2,sticky="e")
+        self.health.grid(row=0,column=1,sticky="e",padx=12)
+        import tkinter.font as tkfont
+        health_font=tkfont.Font(root=root,font=self.health.cget("font"))
+        layout_state=[None,None]
+        def arrange_header():
+            layout_state[0]=None
+            width=max(1,top.winfo_width())
+            req=self.heading.winfo_reqwidth()+refresh.winfo_reqwidth()+24
+            compact=health_font.measure(self.health.cget("text"))+req>width
+            target_wrap=width if compact else 0
+            if layout_state[1]==(compact,target_wrap):
+                return
+            layout_state[1]=(compact,target_wrap)
+            self.health.configure(wraplength=target_wrap)
+            if compact:
+                self.health.grid_configure(row=1,column=0,columnspan=3,sticky="ew",padx=0,pady=(3,0))
+            else:
+                self.health.grid_configure(row=0,column=1,columnspan=1,sticky="e",padx=12,pady=0)
+        def schedule_header(_event=None):
+            if layout_state[0] is None:
+                layout_state[0]=root.after_idle(arrange_header)
+        for widget in (top,self.heading,self.health):
+            widget.bind("<Configure>",schedule_header,add="+")
+        self.host=tk.Frame(body,bg=BG)
+        self.host.pack(fill="both",expand=True)
+
+    def page(self,title,group=False):
+        f=ttk.Notebook(self.host) if group else tk.Frame(self.host,bg=BG)
+        from .ui_style import SHORT,icon
+        sections={"概览":"总览","任务中心":"管理","更多工具":"工具与设置"}
+        if title in sections:
+            tk.Label(self.rail,text=sections[title],bg=RAIL,fg="#788c9c",anchor="w",
+                     font=(FONT,8)).pack(fill="x",padx=8,pady=(7,2))
+        row=tk.Frame(self.rail,bg=RAIL)
+        row.pack(fill="x",pady=2)
+        marker=tk.Frame(row,bg=RAIL,width=3)
+        marker.pack(side="left",fill="y",padx=(0,4),pady=3)
+        self.indicators[f]=marker
+        self.titles[f]=title
+        self.icons[f]={color:icon(row,title,color,self.scale) for color in (BLUE,INK,SOFT)}
+        b=tk.Button(row,text=SHORT.get(title,title),image=self.icons[f][SOFT],compound="left",
+                    anchor="w",padx=8,pady=8,bd=0,
+                    fg=SOFT,bg=RAIL,activebackground=RAIL,activeforeground=SOFT,
+                    cursor="hand2",font=(FONT,10,"bold"),relief="flat",highlightthickness=1,
+                    highlightbackground=RAIL,highlightcolor=BLUE,takefocus=True,command=lambda:self.select(f))
+        b.ccc_view_title=title
+        b.pack(side="left",fill="both",expand=True,ipadx=3)
+        b.bind("<Enter>",lambda _event,target=f:self._hover(target,True))
+        b.bind("<Leave>",lambda _event,target=f:self._hover(target,False))
+        b.bind("<Return>",lambda _event:(b.invoke(),"break")[1])
+        self.items[f]=b
+        if group:
+            f.bind("<<NotebookTabChanged>>",lambda e:self._tab_changed(f))
+        return f
+
+    def subpage(self,group,title):
+        page=tk.Frame(group,bg=PANEL,padx=14,pady=12)
+        group.add(page,text=title)
+        self.groups[page]=group
+        return page
+
+    def _hover(self,page,entered):
+        if page not in self.items:
+            return
+        if entered:
+            self.hovered=page
+        elif self.hovered is page:
+            self.hovered=None
+        self._refresh_buttons()
+
+    def _refresh_buttons(self):
+        for page,button in self.items.items():
+            if page is self.active:
+                bg,fg=self.SELECTED_BG,BLUE
+            elif page is self.hovered:
+                bg,fg=self.HOVER_BG,INK
+            else:
+                bg,fg=RAIL,SOFT
+            button.configure(bg=bg,fg=fg,image=self.icons[page][fg],activebackground=bg,
+                             activeforeground=fg,highlightbackground=bg)
+            self.indicators[page].configure(bg=BLUE if page is self.active else RAIL)
+
+    def select(self,page=None):
+        if page is None:
+            return self.active.select() if isinstance(self.active,ttk.Notebook) else str(self.active)
+        selected=self.groups.get(page,page)
+        if self.active is not selected:
+            previous=self.active
+            if previous:
+                previous.pack_forget()
+            self.active=selected
+            self._refresh_buttons()
+            selected.pack(fill="both",expand=True)
+            self.heading.configure(text=self.titles[selected])
+        if selected is not page:
+            selected.select(page)
+        self._notify_change()
+
+    def _notify_change(self):
+        self._notified_selection=self.select()
+        self.on_change()
+
+    def _tab_changed(self,group):
+        if self.active is group and self.select()!=self._notified_selection:
+            self._notify_change()
+
+def preview(home,store,open_tasks,task_action=None):
+    from .appointment import title_preview,model_label
+    panel=tk.Frame(home,bg=PANEL,padx=17,pady=12)
+    panel.pack(fill="both",expand=True)
+    line=tk.Frame(panel,bg=PANEL)
+    line.pack(fill="x")
+    tk.Label(line,text="当前任务",bg=PANEL,fg=INK,font=(FONT,11,"bold")).pack(side="left")
+    ttk.Button(line,text="查看全部  ›",command=open_tasks).pack(side="right")
+    rows=tk.Frame(panel,bg=PANEL)
+    rows.pack(fill="both",expand=True,pady=(8,0))
+    last=None
+    selected=[None]
+    menu=tk.Menu(panel,tearoff=False)
+    if task_action:
+        for op,label in (("cancel","取消执行…"),("remove","移出列表…")):
+            menu.add_command(label=label,command=lambda k=op:task_action(selected[0],k) if selected[0] else None)
+        menu.add_command(label="打开任务中心",command=open_tasks)
+    def refresh():
+        nonlocal last
+        jobs=[j for j in store.jobs() if j["state"] in ("wait","pause","running","sending","check")]
+        jobs.sort(key=lambda j:("running","sending","check","wait","pause").index(j["state"]))
+        snapshot=[(j["id"],j["state"],title_preview(j),model_label(j),j["due"]) for j in jobs[:4]]
+        if last==snapshot:
+            return
+        last=snapshot
+        for widget in rows.winfo_children():
+            widget.destroy()
+        if not jobs:
+            tk.Label(rows,bg=PANEL,fg=SOFT,font=(FONT,10),text="暂无待处理任务").pack(expand=True)
+        for index,(jid,state,title,model,due) in enumerate(snapshot):
+            line=tk.Frame(rows,bg=PANEL,pady=6)
+            line.pack(fill="x")
+            caption=STATES[state]
+            if state=="wait" and due:
+                caption+="   "+format_ts(due,"%m-%d %H:%M")
+            labels=[tk.Label(line,bg=PANEL,fg=GOLD if state in ("check","pause") else GREEN,
+                text=caption,font=(FONT,9)),
+                tk.Label(line,bg=PANEL,fg=SOFT,text=model,font=(FONT,9)),
+                tk.Label(line,bg=PANEL,fg=INK,text=title.replace("\n"," ")[:44],font=(FONT,10))]
+            labels[0].pack(side="right")
+            labels[1].pack(side="right",padx=20)
+            labels[2].pack(side="left")
+            def context(event,job_id=jid,row=line):
+                if not task_action:return
+                selected[0]=job_id
+                for widget in rows.winfo_children():
+                    if isinstance(widget,tk.Frame):
+                        widget.configure(bg="#294b6b" if widget is row else PANEL)
+                        for child in widget.winfo_children():
+                            if isinstance(child,tk.Label):child.configure(bg="#294b6b" if widget is row else PANEL)
+                menu.tk_popup(event.x_root,event.y_root)
+                return "break"
+            line.bind("<Button-3>",context)
+            for widget in labels:widget.bind("<Button-3>",context)
+            if index < len(snapshot)-1:
+                tk.Frame(rows,bg=LINE,height=1).pack(fill="x",padx=1)
+    return refresh

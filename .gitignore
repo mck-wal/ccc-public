@@ -1,0 +1,30 @@
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+
+# Local backups and editor swap files
+*.bak
+*.swp
+*.tmp
+
+# Local databases, journals, logs, and session data
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.jsonl
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Virtual environments and build output
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+*.sqlite3-*
