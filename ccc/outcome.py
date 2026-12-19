@@ -1,5 +1,6 @@
 """Recognize a failed execution environment without retaining command text."""
 import json
+from datetime import datetime
 
 _UNAVAILABLE = "Failed to create unified exec process: app runtime provisioning service is unavailable"
 
@@ -28,38 +29,73 @@ def blocked(items):
     return False
 
 
-def unfinished(path, turn):
-    """A separate app-server can report interrupted for another live process."""
+def _event_time(event, payload):
+    raw = event.get("timestamp")
+    if isinstance(raw, str):
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if stamp.tzinfo is not None:
+                return stamp.timestamp()
+        except (ValueError, OSError, OverflowError):
+            pass
+    millis = payload.get("completed_at_ms")
+    if type(millis) is int and 0 < millis < 4102444800000:
+        return millis / 1000
+    started = payload.get("started_at")
+    if type(started) is int and 0 < started < 4102444800:
+        return started
+    return None
+
+
+def turn_activity(path, turn, thread=None):
+    """Return (open, last exact event time). Unknown is distinct from a confirmed end.
+
+    Windows may keep the file's last-write timestamp unchanged while the owner
+    holds it open. Never borrow freshness from a different turn or unscoped data.
+    """
     from .turn_usage import _read
     if not isinstance(turn,str) or not turn:
-        return False
+        return None, None
     data, _ = _read(path)
     activity = False
+    at = None
     for line in reversed(data.splitlines()):
         if not line.strip():
-            return False
+            return None, None
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):
-            return False
+            return None, None
         if not isinstance(event, dict) or event.get("type") != "event_msg":
             continue
         p = event.get("payload")
         if not isinstance(p, dict):
             continue
         kind = p.get("type")
+        if thread and p.get("thread_id") not in (None, thread):
+            return None, None
+        if p.get("turn_id") not in (None, turn):
+            return None, None
         if kind in ("turn_aborted", "task_complete"):
-            return False
+            return (False if p.get("turn_id") == turn else None), None
         if kind == "task_started":
-            return p.get("turn_id") == turn
+            if p.get("turn_id") != turn:
+                return None, None
+            return True, at if at is not None else _event_time(event, p)
         if kind not in ("item_completed","token_count","user_message","agent_message","context_compacted",
                         "exec_command_begin","exec_command_end","agent_reasoning"):
-            return False
-        if kind == "item_completed" and p.get("turn_id"):
-            if p["turn_id"] != turn:
-                return False
-            activity = True
-    return activity
+            return None, None
+        if p.get("turn_id") == turn:
+            if at is None:
+                at = _event_time(event, p)
+            if kind == "item_completed":
+                activity = True
+    return (True, at) if activity else (None, None)
+
+
+def unfinished(path, turn):
+    """A separate app-server can report interrupted for another live process."""
+    return turn_activity(path, turn)[0] is True
 
 
 def recorded_failure(path, thread, turn):

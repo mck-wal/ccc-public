@@ -11,6 +11,8 @@ from pathlib import Path
 DEFAULT = "主人暂离。请按原有要求和原有授权从中断处继续，避免重复，完成并验证后汇报。已完成则直接汇报，不可避免需本人介入时保留进度并说明原因。"
 _USAGE_KEYS=("input_tokens","cached_input_tokens","output_tokens","reasoning_output_tokens","total_tokens")
 MAX_ACTIVE_WRITER_RETRIES=2_147_483_647
+TRACKING_CONFLICT = "已收到轮次回执，暂未确认结束状态，将只读复查，不会重发"
+TRACKING_NOTES = (TRACKING_CONFLICT, "本机记录与会话状态不一致，请核对原会话")
 STATES = dict(wait="等待", pause="已暂停", sending="正在提交", running="执行中",
               check="需核对", done="本轮已结束", cancel="已取消", stop="已停止")
 from .closing import PROMPT
@@ -907,6 +909,32 @@ class Store:
                 if self.get("notifications"):
                     self.alerts.append(f"任务 #{jid} · "+note)
             return True
+    def restore_tracking(self,job):
+        """Restore observation only. Never return an accepted job to the send queue."""
+        if (job.get("note") not in TRACKING_NOTES or not job.get("turn_id")
+                or not job.get("thread_id") or not job.get("sent")):
+            return False
+        with self.lock,self.db:
+            if self.get("paused") or self.get("account")!=job["account"]:
+                return False
+            cur=self.db.execute("""update jobs set state='running',
+                note='已核对原轮次，恢复跟踪，未重发'
+                where id=? and state='check' and submission='accepted' and hidden_at=0
+                and account=? and thread_id=? and turn_id=? and kind=? and note=? and sent=?
+                and not exists(select 1 from pending_receipts where job=? or thread=?)
+                and not exists(select 1 from jobs other where other.id!=? and other.thread_id=?
+                    and (other.state in ('sending','running') or other.submission='unknown'))""",
+                (job["id"],job["account"],job["thread_id"],job["turn_id"],job["kind"],job["note"],
+                 job["sent"],job["id"],job["thread_id"],job["id"],job["thread_id"]))
+            if not cur.rowcount:
+                return False
+            if job["kind"]=="resume":
+                self.db.execute("update restores set outcome='已启动' where turn=? and outcome='需核对'",
+                                (job["turn_id"],))
+            self.db.execute("insert into events values(?,?)",
+                            (int(time.time()),f"#{job['id']} 已核对原轮次，恢复跟踪，未重发"))
+            return True
+
     def change(self,job_id,expected,**fields):
         if "state" in fields and fields["state"] not in STATES:
             raise ValueError("未知任务状态")

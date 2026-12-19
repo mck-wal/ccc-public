@@ -7,7 +7,7 @@ from pathlib import Path
 from .catalog import model_route
 from . import native_sections, owner_queue
 from .detect import Watch
-from .store import DEFAULT
+from .store import DEFAULT, TRACKING_CONFLICT, TRACKING_NOTES
 from .sessions import _turn_status
 from .window_change import describe
 from .retry_policy import decision
@@ -32,6 +32,9 @@ class DeadlineReached(Exception):
 
 class SubmissionPaused(Exception):
     """The operator disabled dispatch before the receipt reservation."""
+
+class OpeningDeferred(Exception):
+    """The account's window changed during the last read-only check."""
 
 def probe_delay(attempt,exc):
     if attempt==1 and isinstance(exc,(RuntimeError,OSError)) and not isinstance(exc,PermissionError):
@@ -126,6 +129,7 @@ class Engine:
         self.next_read=0
         self.next_scan=0
         self.external_cursor=0
+        self.tracking_cursor=0
         self.retry=0
         self.anchor=None
         self.pulse_in_flight=False
@@ -340,6 +344,7 @@ class Engine:
 
     def _refresh_metadata(self,probe,q):
         if isinstance(probe,Rpc):
+            self.review_tracking(probe,q)
             self.check_external_resumes(probe,q)
         from .closing import check
         try:
@@ -506,9 +511,12 @@ class Engine:
 
     def _maybe_open(self,probe,q):
         if (self._opening_thread is not None or self._opening_work is not None
-                or self.now()<max(self.next_opening,self.business_admitted_until)
+                or self.now()<self.next_opening
                 or self.s.get("paused") or not self.s.get("timer")
                 or self.stop.is_set() or not opening_can_reserve(self.s.get("last_anchor"),q,self.now())):
+            return
+        if self.now()<self.business_admitted_until:
+            self.next_read=min(self.next_read,self.business_admitted_until)
             return
         dedicated=getattr(self.api,"opening_connection",None)
         if not callable(dedicated):  # In-process deterministic test adapter.
@@ -581,13 +589,16 @@ class Engine:
                 raise RuntimeError("Account or quota pool changed before opening")
             with self.s.lock:
                 if (self.s.get("paused") or not self.s.get("timer") or self.stop.is_set()
-                        or self.s.get("account")!=q["account"] or self.s.get("pool")!=q["pool"]
-                        or self.now()<self.business_admitted_until):
-                    raise RuntimeError("Opening stopped before send")
+                        or self.s.get("account")!=q["account"] or self.s.get("pool")!=q["pool"]):
+                    raise OpeningDeferred("开窗条件已变化，未提交计时请求")
                 at=self.now()
                 seen=self.s.get("last_anchor")
+                if latest.get("state")=="active":
+                    raise OpeningDeferred("已观察到五小时窗口启用，无需额外计时请求")
+                if at<self.business_admitted_until:
+                    raise OpeningDeferred("刚有任务提交，短暂等待后复查五小时窗口")
                 if not opening_can_reserve(seen,latest,at):
-                    raise RuntimeError("Opening already reserved or no longer idle")
+                    raise OpeningDeferred("已有开窗记录或未确认空闲，未提交计时请求")
                 if not self.s.reserve_opening(at,{"account":latest["account"],"pool":latest["pool"],
                         "at":at,"uncertain":True},expected_anchor=seen,
                         model=getattr(probe,"pulse_model",None),effort=getattr(probe,"pulse_effort",None),
@@ -608,6 +619,11 @@ class Engine:
                     isinstance(ref.get(k),str) and ref[k] for k in ("thread_id","turn_id")):
                 raise RuntimeError("Opening receipt is incomplete")
         except Exception as exc:
+            if attempted_at is None and isinstance(exc,OpeningDeferred):
+                self.s.log(str(exc))
+                self.next_opening=max(self.now()+1,self.business_admitted_until)
+                self.next_read=min(self.next_read,self.next_opening)
+                return None
             if attempted_at is not None:
                 self.s.mark_opening_uncertain(attempted_at)
             reason={
@@ -1139,17 +1155,54 @@ class Engine:
             self.monitor_failures=0
             self.reconnect_at=0
     def turn_still_open(self,j):
-        from .outcome import unfinished
-        if not self.owner or not isinstance(self.watch,Watch):
+        from .outcome import turn_activity
+        if not isinstance(self.watch,Watch):
             return False
+        if not self.owner:
+            return None
         try:
             path=self.watch.rollout(j["thread_id"],self.owner)
-            if not path or not unfinished(path,j["turn_id"]):
-                return False
-            # An abandoned log must not occupy the entire queue indefinitely.
-            return True if abs(self.now()-path.stat().st_mtime)<=300 else None
+            if not path:
+                return None
+            ongoing,at=turn_activity(path,j["turn_id"],j["thread_id"])
+            if ongoing is not True:
+                return ongoing
+            # Older rollouts sometimes lack event timestamps. File time is a
+            # fallback only, never an override for a newer exact-turn event.
+            if at is None:
+                at=path.stat().st_mtime
+            return True if -30<=self.now()-at<=300 else None
         except (OSError,ValueError,RuntimeError,sqlite3.Error):
-            return False
+            return None
+
+    def review_tracking(self,probe,q):
+        """Recheck previously accepted, conflicting receipts on the read-only connection."""
+        owner=self.owner
+        if (not owner or self.s.get("paused") or self.stop.is_set()
+                or q.get("account")!=self.s.get("account") or q.get("pool")!=self.s.get("pool")):
+            return
+        jobs=sorted((j for j in self.s.jobs() if j["state"]=="check"
+                    and j.get("submission")=="accepted" and j["note"] in TRACKING_NOTES
+                    and j["account"]==q["account"] and j["thread_id"] and j["turn_id"] and j["sent"]),
+                    key=lambda j:(j["id"]<=self.tracking_cursor,j["id"]))
+        for job in jobs[:3]:
+            self.tracking_cursor=job["id"]
+            try:
+                current=self.sessions.inspect_thread(probe,job["thread_id"])
+                if (current.get("thread_id")!=job["thread_id"] or current.get("turn_id")!=job["turn_id"]
+                        or current.get("status") not in ("running","completed","runtime","failed","stopped")):
+                    continue
+                if current["status"]=="stopped" and self.turn_still_open(job) is None:
+                    continue
+                with self.s.lock:
+                    if (self.stop.is_set() or self.owner!=owner or q["pool"]!=self.s.get("pool")
+                            or not self.s.restore_tracking(job)):
+                        continue
+                    self._lanes[job["kind"]]["check_at"]=0
+                self.wake()
+            except (ValueError,OSError,RuntimeError):
+                continue
+
     def monitor(self,j):
         rpc=self.connect()
         for _ in range(100):
@@ -1179,8 +1232,8 @@ class Engine:
                         self.s.change(j["id"],"running",note=note)
                     return
                 if still_open is None:
-                    self.s.change(j["id"],"running",state="check",note="本机记录与会话状态不一致，请核对原会话")
-                    self.next_read=0
+                    self.s.change(j["id"],"running",state="check",note=TRACKING_CONFLICT)
+                    self.next_read=min(self.next_read,self.now()+30)
                     return
             if not r["turn_id"] or r["status"] in ("unknown","empty"):
                 marker=(j["id"],j["turn_id"])
