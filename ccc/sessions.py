@@ -10,7 +10,7 @@ import re
 from .catalog import model_route
 from .guard import valid_approval, workspace_resume_params
 from .paths import same_path as _same_path
-from .rpc import TransportError
+from .rpc import RpcError, TransportError
 
 
 class LoadInterrupted(TransportError):
@@ -455,7 +455,7 @@ def create_appointment(rpc, title, cwd, model, effort) -> str:
         on_created(thread_id)
     if effort:
         _call(rpc, "thread/settings/update", {"threadId": thread_id, "effort": effort})
-    _fresh_appointments(rpc)[thread_id] = (chosen_model,cwd)
+    _fresh_appointments(rpc)[thread_id] = (chosen_model, cwd, thread.get("path"))
     return thread_id
 
 
@@ -475,23 +475,38 @@ def appointment_settings(rpc, thread_id, model, effort, cwd) -> dict:
         raise ValueError("Codex could not verify the appointment model, identity or workspace")
     actual_effort = _text(thread.get("reasoningEffort"), "reasoningEffort")
     path = thread.get("path")
+    pristine = (expected is not None and thread.get("status") == {"type": "idle"}
+                and thread.get("preview") == "" and thread.get("turns") == [])
     if "path" in thread and path is None:
-        # Unmaterialized is NOT inferred from a list/resume error: without both
-        # the same-connection creation proof and live no-input metadata, stop.
-        if (expected is None or thread.get("status") != {"type":"idle"}
-                or thread.get("preview") != "" or thread.get("turns") != []
-                or thread.get("canAcceptDirectInput") is False):
+        # Unmaterialized is NOT inferred from a generic list/resume error.
+        if not pristine or thread.get("canAcceptDirectInput") is False:
             raise ValueError("Codex could not prove the brand-new appointment was still empty")
         unmaterialized = True
     else:
         if not isinstance(path, str) or not path.strip():
             raise ValueError("Codex did not confirm appointment persistence state")
-        page = _call(rpc, "thread/turns/list", {
-            "threadId": thread_id, "limit": 1, "sortDirection": "desc",
-        })
-        if page.get("data") != [] or page.get("nextCursor") is not None:
-            raise ValueError("The appointment thread already has input or history is incomplete")
-        unmaterialized = False
+        try:
+            page = _call(rpc, "thread/turns/list", {
+                "threadId": thread_id, "limit": 1, "sortDirection": "desc",
+            })
+        except RpcError as exc:
+            # Recent official builds report a planned JSONL path during
+            # thread/start, before the first input materializes the history.
+            # Only this exact server response, from this same connection and
+            # matching the verified idle shell, can establish that condition.
+            unmaterialized_error = (
+                f"Codex RPC thread/turns/list failed (code -32600): thread {thread_id} "
+                "is not materialized yet; thread/turns/list is unavailable before first user message"
+            )
+            if (type(exc) is not RpcError or str(exc) != unmaterialized_error
+                    or not pristine or thread.get("canAcceptDirectInput") is not True
+                    or not _same_path(expected[2], path)):
+                raise
+            unmaterialized = True
+        else:
+            if page.get("data") != [] or page.get("nextCursor") is not None:
+                raise ValueError("The appointment thread already has input or history is incomplete")
+            unmaterialized = False
     return {"model":thread["model"],"effort":actual_effort,"cwd":thread["cwd"],"unmaterialized":unmaterialized}
 
 

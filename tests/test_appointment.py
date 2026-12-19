@@ -32,6 +32,29 @@ def started(*, cwd=CWD, model=MODEL, effort=EFFORT, **changes):
     return result
 
 
+FRESH_THREAD_ID = "01a28f80-0101-7101-8101-0123456789ab"
+
+
+def planned_path(cwd=CWD):
+    return str(Path(cwd) / f"rollout-2026-12-20T02-12-00-{FRESH_THREAD_ID}.jsonl")
+
+
+def fresh_metadata(*, cwd=CWD, model=MODEL, effort=EFFORT, **changes):
+    return metadata(cwd=cwd, model=model, effort=effort,
+                    **({"id": FRESH_THREAD_ID, "path": planned_path(cwd),
+                        "canAcceptDirectInput": True} | changes))
+
+
+def fresh_started(*, cwd=CWD, model=MODEL, effort=EFFORT):
+    return started(cwd=cwd, model=model, effort=effort,
+                   **fresh_metadata(cwd=cwd, model=model, effort=effort))
+
+
+def not_materialized(thread_id=FRESH_THREAD_ID, *, code=-32600):
+    return RpcError(f"Codex RPC thread/turns/list failed (code {code}): thread {thread_id} "
+                    "is not materialized yet; thread/turns/list is unavailable before first user message")
+
+
 class NativeProtocolTests(unittest.TestCase):
     def test_default_unmaterialized_starts_once_on_same_process_without_model_title_or_effort_override(self):
         rpc=FakeRpc(**{"thread/start":[started()],"thread/read":[metadata()],
@@ -100,6 +123,56 @@ class NativeProtocolTests(unittest.TestCase):
         self.assertEqual(rpc.calls[-2][1]["effort"],EFFORT)
         self.assertEqual(rpc.calls[-1][1]["name"],"显示名")
 
+    def test_planned_path_and_exact_unmaterialized_error_can_send_first_turn_once(self):
+        rpc = FakeRpc(**{"thread/start": [fresh_started()], "thread/settings/update": [{}],
+                         "thread/read": [fresh_metadata(), fresh_metadata()],
+                         "thread/turns/list": [not_materialized(), not_materialized()],
+                         "turn/start": [{"turn": {"id": NEW_TURN_ID}}]})
+        journal = []
+        rpc.on_created = lambda tid: journal.append(("created", tid))
+        rpc.before_turn = lambda: journal.append(("receipt", FRESH_THREAD_ID)) or "message-nonce"
+        self.assertEqual(sessions.create_appointment(rpc, "", CWD, MODEL, EFFORT), FRESH_THREAD_ID)
+        effective = sessions.appointment_settings(rpc, FRESH_THREAD_ID, MODEL, EFFORT, CWD)
+        self.assertTrue(effective["unmaterialized"])
+        result = sessions.send_appointment(rpc, FRESH_THREAD_ID, "测试正文", MODEL, EFFORT, CWD,
+                                           inherit_model=False, inherit_effort=False)
+        self.assertEqual(result, {"thread_id": FRESH_THREAD_ID, "turn_id": NEW_TURN_ID})
+        self.assertEqual(journal, [("created", FRESH_THREAD_ID), ("receipt", FRESH_THREAD_ID)])
+        self.assertEqual([name for name, _ in rpc.calls],
+                         ["thread/start", "thread/settings/update", "thread/read", "thread/turns/list",
+                          "thread/read", "thread/turns/list", "turn/start"])
+        self.assertEqual(rpc.calls[-1][1]["clientUserMessageId"], "message-nonce")
+        self.assertEqual(rpc.calls[-1][1]["input"][0]["text"], "测试正文")
+
+    def test_planned_path_never_overrides_unknown_error_or_unverified_fresh_state(self):
+        cases = (
+            ("different RPC connection", fresh_metadata(), not_materialized(), False),
+            ("different error thread", fresh_metadata(), not_materialized("another-id"), True),
+            ("wrong code", fresh_metadata(), not_materialized(code=-32603), True),
+            ("different error text", fresh_metadata(), RpcError(
+                "Codex RPC thread/turns/list failed (code -32600): history busy"), True),
+            ("transport error", fresh_metadata(), sessions.TransportError(str(not_materialized())), True),
+            ("different live thread", fresh_metadata(id="another-id"), not_materialized(), True),
+            ("different path", fresh_metadata(path=planned_path(CWD)+".other"), not_materialized(), True),
+            ("different model", fresh_metadata(model="gpt-fallback"), not_materialized(), True),
+            ("non-idle", fresh_metadata(status={"type": "active"}), not_materialized(), True),
+            ("preview populated", fresh_metadata(preview="manual input"), not_materialized(), True),
+            ("existing turns", fresh_metadata(turns=[{"id": NEW_TURN_ID}]), not_materialized(), True),
+            ("input denied", fresh_metadata(canAcceptDirectInput=False), not_materialized(), True),
+            ("input unknown", fresh_metadata(canAcceptDirectInput=None), not_materialized(), True),
+        )
+        for description, snapshot, error, same_connection in cases:
+            with self.subTest(description):
+                creator = FakeRpc(**{"thread/start": [fresh_started()],
+                                     "thread/settings/update": [{}]})
+                sessions.create_appointment(creator, "", CWD, MODEL, EFFORT)
+                rpc = creator if same_connection else FakeRpc()
+                rpc.responses.update({"thread/read": [snapshot], "thread/turns/list": [error]})
+                with self.assertRaises((ValueError, RpcError)):
+                    sessions.send_appointment(rpc, FRESH_THREAD_ID, "正文", MODEL, EFFORT, CWD,
+                                              inherit_model=False, inherit_effort=False)
+                self.assertFalse(any(name in {"turn/start", "thread/resume"} for name, _ in rpc.calls))
+
 
 class LocalDefaultsTests(unittest.TestCase):
     def test_directory_sources_do_not_guess_from_recency_or_swap_invalid_project(self):
@@ -151,6 +224,7 @@ class WireDriver(Driver):
         self.used=0
         self.actual_model=MODEL
         self.fail_send=False
+        self.planned=False
 
     def fetch_catalog(self,rpc):
         return {MODEL:[EFFORT]}
@@ -163,9 +237,17 @@ class WireDriver(Driver):
         if method=="account/rateLimits/read":
             return {"accountId":"owner"}
         if method=="thread/start":
+            if self.planned:
+                return fresh_started(cwd=self.cwd, model=self.actual_model)
             return started(cwd=self.cwd,model=self.actual_model)
+        if method=="thread/settings/update" and self.planned:
+            return {}
         if method=="thread/read":
+            if self.planned:
+                return fresh_metadata(cwd=self.cwd, model=self.actual_model)
             return metadata(cwd=self.cwd,model=self.actual_model)
+        if method=="thread/turns/list" and self.planned:
+            raise not_materialized()
         if method=="turn/start":
             j=self.db.jobs()[0]
             if (self.db.db.execute("select nonce from pending_receipts where job=?",(j["id"],)).fetchone()[0]
@@ -231,6 +313,25 @@ class NativeQueueTests(unittest.TestCase):
         self.assertFalse(self.db.action(j["id"],"wait"))
         self.e.dispatch(j)
         self.assertEqual(sum(m=="turn/start" for m,_ in self.driver.rpc_calls),1)
+
+    def test_explicit_appointment_blocks_without_quota_then_sends_once_at_recovery(self):
+        rowid = self.db.add("", "测试五小时恢复后的正文", self.tmp.name, MODEL, EFFORT)
+        self.driver.planned = True
+        self.driver.state = "blocked"
+        self.e.schedule(self.driver)
+        blocked = self.db.jobs()[0]
+        self.assertEqual((blocked["id"], blocked["state"], blocked["thread_id"]),
+                         (rowid, "wait", ""))
+        self.assertFalse(any(m in ("thread/start", "turn/start") for m, _ in self.driver.rpc_calls))
+        self.driver.state = "active"
+        self.clock += 301
+        self.e.schedule(self.driver)
+        self.e.schedule(self.driver)
+        job = self.db.jobs()[0]
+        self.assertEqual((job["state"], job["thread_id"], job["turn_id"], job["sent"]),
+                         ("running", FRESH_THREAD_ID, NEW_TURN_ID, "测试五小时恢复后的正文"))
+        self.assertEqual(sum(m == "thread/start" for m, _ in self.driver.rpc_calls), 1)
+        self.assertEqual(sum(m == "turn/start" for m, _ in self.driver.rpc_calls), 1)
 
     def test_explicit_web_appointment_never_opens_native_connection(self):
         self.db.add("", "测试", self.tmp.name, "chatgpt-web/model-next", "low")
