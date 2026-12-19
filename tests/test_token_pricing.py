@@ -125,3 +125,55 @@ class PricingTest(unittest.TestCase):
             exact = {**r, "model": p.WEB_REFERENCE[r["model"]]}
             self.assertEqual(p.price_row(r), p.price_row(exact))
             self.assertEqual(models[r["model"]].reference_turns, 1)
+
+class ConversationPriceTests(unittest.TestCase):
+    def test_whole_session_keeps_account_scope_and_does_not_merge_titles(self):
+        from ccc.account_stats import select_usage
+        base=dict(row("a"),thread_id="first",title="同标题",account_key="owner")
+        old=dict(row("b"),thread_id="first",title="同标题",account_key="owner")
+        unknown=dict(row("c",model="unknown"),thread_id="child",account_key="owner")
+        other=dict(row("d"),thread_id="different",title="同标题",account_key="owner")
+        foreign=dict(row("e"),thread_id="first",account_key="other")
+        selected=select_usage([base,old,dict(old),unknown,other,foreign],"owner")
+        grouped=cards_ui.group_sessions([base],{},False)[0]
+        i=cards_ui.conversation_price_index(selected,{"child":"first"},True)
+        label,report,subtotal=cards_ui._conversation_price_summary(grouped,i)
+        self.assertIn("整段会话",label)
+        self.assertEqual((report[0].seen,report[0].known,report[0].label),(3,2,"US$2.02（部分）"))
+        self.assertEqual(subtotal[0].label,"US$1.01")
+        self.assertEqual(i["thread:different"][0].label,"US$1.01")
+        separate=cards_ui.conversation_price_index(selected,{"child":"first"},False)
+        self.assertEqual(separate["thread:first"][0].seen,2)
+        self.assertEqual(separate["thread:child"][0].label,"未估价")
+
+    def test_legacy_no_id_never_uses_a_title_or_generated_key_to_guess_totals(self):
+        raw=dict(row("a"),thread_id="")
+        group=cards_ui.group_sessions([raw])[0]
+        label,report,subtotal=cards_ui._conversation_price_summary(
+            group,{group["key"]:p.summarize_prices([raw,raw])})
+        self.assertIn("旧记录",label)
+        self.assertEqual(report[0].label,"US$1.01")
+        self.assertIsNone(subtotal)
+
+    def test_round_details_show_whole_conversation_cost_and_short_tier_breakdown(self):
+        root=tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        page=cards_ui._CardsPage(root,Mock())
+        first=dict(row("a"),thread_id="thread")
+        old=dict(row("b",model="unknown"),thread_id="thread")
+        page.rows=[first,old]
+        panel=tk.Frame(root)
+        page._render_turns(cards_ui.group_sessions([first])[0],panel)
+        def text(widget):
+            for child in widget.winfo_children():
+                if isinstance(child,tk.Label):
+                    yield child.cget("text")
+                yield from text(child)
+        rendered="\n".join(text(panel))
+        self.assertIn("整段会话 · API 参考费用  US$1.01（部分）",rendered)
+        self.assertIn("筛选内 US$1.01",rendered)
+        self.assertIn("已估 1/2 轮",rendered)
+        self.assertIn("基础短档：非缓存输入 US$0.60",rendered)
+        self.assertIn("无对应公开 API 价",rendered)
+        self.assertIn("非实际账单",rendered)

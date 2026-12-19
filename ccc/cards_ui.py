@@ -180,6 +180,23 @@ def group_sessions(rows, parents=None, merge_children=True):
     return result
 
 
+def conversation_price_index(rows,parents,merge_children):
+    """Use all measured turns in the selected account, not the active view filters."""
+    return {session["key"]: pricing.summarize_prices(session["rows"])
+            for session in group_sessions(rows,parents,merge_children) if session["thread_id"]}
+
+
+def _conversation_price_summary(current, all_prices):
+    selected=pricing.summarize_prices(current["rows"])
+    if not current.get("thread_id"):
+        return "本条旧记录 · API 参考费用",selected,None
+    entire=all_prices.get(current["key"])
+    if entire is None:
+        return "当前筛选 · API 参考费用",selected,None
+    subtotal=selected if entire[0].seen!=selected[0].seen else None
+    return "整段会话 · API 参考费用",entire,subtotal
+
+
 def _format_count(value):
     return compact(_number(value))
 
@@ -473,6 +490,8 @@ class _CardsPage:
         self._data_revision = 0
         self._session_cache_key = None
         self._session_cache = None
+        self._conversation_price_key = None
+        self._conversation_prices = {}
         self._chart_signature = None
         self.history_rows = []
         self.quota = None
@@ -2184,6 +2203,14 @@ class _CardsPage:
         )
         self._schedule_scroll_restore(generation, y_position)
 
+    def _price_for_conversation(self, session):
+        merge=self.agent_var.get()=="合并子代理"
+        cache_key=(self._data_revision,id(self.rows),id(self.parents),merge)
+        if self._conversation_price_key!=cache_key:
+            self._conversation_prices=conversation_price_index(self.rows,self.parents,merge)
+            self._conversation_price_key=cache_key
+        return _conversation_price_summary(session,self._conversation_prices)
+
     def _card(self, session):
         box = tk.Frame(self.cards_frame, bg=CARD, highlightbackground=BORDER,
                        highlightthickness=1, padx=12, pady=9)
@@ -2214,11 +2241,12 @@ class _CardsPage:
         input_tokens = _number(session["input"])
         cached = min(input_tokens, _number(session["cached"]))
         cache_rate = f"{cached / input_tokens:.1%}" if input_tokens else "—"
+        scope, report, subtotal = self._price_for_conversation(session)
         for column, (label, value) in enumerate((
             ("累计 Token", _format_count(session["total"])),
             ("输入缓存命中", cache_rate),
             ("累计耗时", _format_duration(session["duration_ms"])),
-            ("API 参考费用", pricing.summarize_prices(session["rows"])[0].label),
+            (scope, report[0].label),
         )):
             metrics.grid_columnconfigure(column, weight=1, uniform="card-metric")
             tile = tk.Frame(metrics, bg=CARD)
@@ -2230,6 +2258,9 @@ class _CardsPage:
             metric.pack(fill="x", pady=(1, 0))
             if column == 0:
                 _bind_exact_tokens(metric, self.page, lambda: [("累计 Token", session["total"])])
+            elif column == 3 and subtotal is not None:
+                tk.Label(tile,text=f"筛选内 {subtotal[0].label}",bg=CARD,fg=MUTED,
+                         font=(FONT,8),anchor="w").pack(fill="x",pady=(1,0))
 
         self._cache_bar(box, session)
         detail = tk.Frame(box, bg=CARD)
@@ -2304,6 +2335,7 @@ class _CardsPage:
             widget.destroy()
         limit = self.detail_limits.get(session["key"], DETAIL_PAGE_SIZE)
         rows = session["rows"]
+        self._render_conversation_cost(session,detail)
         for row in rows[:limit]:
             line = tk.Frame(detail, bg=BG, padx=8, pady=6)
             line.pack(fill="x", pady=(0, 3))
@@ -2348,6 +2380,35 @@ class _CardsPage:
                 activeforeground=FG, relief="flat", font=(FONT, 8),
                 pady=5, cursor="hand2",
             ).pack(fill="x", pady=(2, 0))
+
+    def _render_conversation_cost(self,session,detail):
+        from .dialog_position import wrap_to
+        scope,(total,models,reasons),subtotal=self._price_for_conversation(session)
+        panel=tk.Frame(detail,bg=BG,padx=10,pady=8)
+        panel.pack(fill="x",pady=(0,7))
+        tk.Label(panel,text=f"{scope}  {total.label}",bg=BG,fg=FG,
+                 font=(FONT,10,"bold"),anchor="w").pack(fill="x")
+        lines=[f"已估 {total.known}/{total.seen} 轮 · 仅计本机已收录数据 · 非实际账单"]
+        if subtotal is not None:
+            part=subtotal[0]
+            lines.append(f"筛选内 {part.label}（已估 {part.known}/{part.seen} 轮）")
+        if total.known:
+            lines.append(f"基础短档：非缓存输入 {pricing.usd(total.non_cached)}  ·  缓存输入 {pricing.usd(total.cached)}"
+                         f"  ·  输出 {pricing.usd(total.output)}")
+        if total.uncertain_turns:
+            lines.append(f"{total.uncertain_turns} 轮缺少单次请求分档，按短档至长档显示范围。")
+        if total.reference_turns:
+            lines.append(f"{total.reference_turns} 轮 Web 用量按对应 API 参考价折算。")
+        if reasons:
+            lines.append("未估项："+"；".join(f"{key}（{count} 轮）" for key,count in sorted(reasons.items())))
+        if len(models)>1:
+            ranked=sorted(models.items(),key=lambda pair:(-pair[1].nano,pair[0]))
+            lines.append("按模型："+"；".join(f"{model} {bucket.label}" for model,bucket in ranked[:5])
+                         +(f"；另有 {len(ranked)-5} 个模型已纳入汇总" if len(ranked)>5 else ""))
+        note=tk.Label(panel,text="\n".join(lines),bg=BG,fg=MUTED,font=(FONT,8),
+                      anchor="w",justify="left",wraplength=max(180,self.scroll.winfo_width()-105))
+        note.pack(fill="x",pady=(4,0))
+        wrap_to(note,panel,padding=20)
 
     def _load_more_turns(self, session, detail):
         key = session["key"]

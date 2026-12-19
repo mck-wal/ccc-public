@@ -78,10 +78,15 @@ class UiSmokeTests(unittest.TestCase):
                          if not i.transparency_get(x,y)} for name,i in icons.items()}
             self.assertEqual(len({frozenset(mask) for mask in masks.values()}),3)
             pane=round(4*scale),round(8*scale)
-            radar_sweep=round(15*scale),round(3*scale)
             self.assertIn(pane,masks["自动开启用量"])
-            self.assertIn(radar_sweep,masks["重置雷达"])
-            self.assertNotIn(radar_sweep,masks["额度历史"])
+            sonar=masks["重置雷达"]
+            center=round(9*scale)
+            for y in (3,7,11):
+                self.assertIn((center,round(y*scale)),sonar)
+            for y in (5,9,15):
+                self.assertNotIn((center,round(y*scale)),sonar)
+            self.assertNotIn((center,round(15*scale)),sonar)
+            self.assertIn((center,round(15*scale)),masks["额度历史"])
 
     def test_raw_usage_view_renders_and_reselection_starts_at_latest(self):
         now=time.time()
