@@ -63,16 +63,116 @@ class Tests(unittest.TestCase):
     def add(self,tid="",prompt=""):
         return self.db.add("test",prompt if tid else "do",self.tmp.name,"gpt-6.2-sol","high",
                            thread_id=tid,turn_id="old" if tid else "")
-    def test_priority(self):
-        self.add()
-        self.add("original")
+    def test_resume_and_appointment_can_both_start_on_active_quota(self):
+        appointment=self.add()
+        resume=self.add("original")
         self.assertIsNone(self.add("original"))
-        self.r.state="idle"
         self.e.step()
-        self.assertEqual(self.r.sent,[("original",DEFAULT)])
+        self.assertEqual(self.r.sent,[("original",DEFAULT),("new","do")])
+        self.assertEqual({j["id"]:j["state"] for j in self.db.jobs()},
+                         {appointment:"running",resume:"running"})
         self.assertFalse(self.r.anchors)
-        self.e.step()
-        self.assertFalse(self.r.live)
+
+    def test_cooling_resumes_and_future_appointment_do_not_block_opening(self):
+        ids=[self.add("original1"), self.add("original2")]
+        self.db.add("fixture","do",self.tmp.name,"gpt-6.2-sol","low",due=self.clock+60)
+        for jid in ids:
+            self.assertTrue(self.db.change(jid,"wait",state="sending"))
+            record=next(j for j in self.db.jobs() if j["id"]==jid)
+            self.assertIsNotNone(self.db.defer_active_writer(record,self.clock,(5,10,20,40,80)))
+        self.r.state="idle"
+        self.e.schedule(self.r)
+        self.e.schedule(self.r)
+        self.assertEqual(self.r.anchors,1)
+        self.assertFalse(self.r.sent)
+
+    def test_opening_without_terminal_does_not_block_other_lanes(self):
+        self.r.next_event=lambda timeout:None
+        self.r.state="idle"
+        new=self.add()
+        resume=self.add("original")
+        for jid in (new,resume):
+            self.assertTrue(self.db.change(jid,"wait",due=self.clock+2))
+        self.e.schedule(self.r)
+        self.assertEqual(self.r.anchors,1)
+        self.assertEqual(self.r.sent,[])  # short shared admission guard only
+        self.assertIsNotNone(self.e._opening_work)
+        self.clock+=4
+        self.e.schedule(self.r)
+        self.assertEqual(self.r.sent,[("original",DEFAULT),("new","do")])
+        self.assertEqual({j["id"]:j["state"] for j in self.db.jobs()},
+                         {new:"running",resume:"running"})
+        self.assertEqual(self.r.anchors,1)
+        self.assertIsNotNone(self.e._opening_work)
+
+    def test_dedicated_opening_preflight_cannot_hold_either_job_lane(self):
+        from contextlib import contextmanager
+        from threading import Event
+        started,unblock=Event(),Event()
+        @contextmanager
+        def dedicated():
+            started.set()
+            if not unblock.wait(10):
+                raise RuntimeError("fixture never released opening")
+            yield self.r
+        self.r.opening_connection=dedicated
+        self.r.state="idle"
+        self.e.schedule(self.r)
+        try:
+            self.assertTrue(started.wait(2))
+            new=self.add()
+            resume=self.add("original")
+            self.r.state="active"
+            self.e.schedule(self.r)
+            self.assertEqual({j["id"]:j["state"] for j in self.db.jobs()},
+                             {new:"running",resume:"running"})
+            self.assertIsNotNone(self.e._opening_thread)
+        finally:
+            self.e.stop.set()
+            unblock.set()
+            self.e.release()
+        self.assertEqual(self.r.anchors,0)
+
+    def test_slow_resume_receipt_cannot_hold_appointment_lane(self):
+        from threading import Event
+        old=self.add("original")
+        self.assertTrue(self.db.change(old,"wait",state="sending"))
+        self.db.prepare_receipt(old,"original","old","fixture",native_queue=True)
+        self.assertTrue(self.db.change(old,"sending",state="check"))
+        new=self.add()
+        entered,unblock=Event(),Event()
+        self.e._async_receipts=True
+        def stuck_receipt(now,**kwargs):
+            if kwargs.get("record"):
+                entered.set()
+                unblock.wait(10)
+            return False
+        self.e.recover_receipt=stuck_receipt
+        try:
+            self.e.step()
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(self.r.sent,[("new","do")])
+            self.assertEqual({j["id"]:j["state"] for j in self.db.jobs()},
+                             {old:"check",new:"running"})
+        finally:
+            self.e.stop.set()
+            unblock.set()
+            self.e.release()
+
+    def test_opening_preflight_failure_does_not_stop_appointment(self):
+        def fail(*_, **__):
+            raise RuntimeError("fixture opening preflight")
+        self.r.trigger=fail
+        self.r.state="idle"
+        jid=self.add()
+        self.db.edit(jid,due=self.clock+1)
+        self.e.schedule(self.r)
+        self.assertGreater(self.e.next_opening,self.clock)
+        self.clock+=2
+        self.e.schedule(self.r)
+        self.assertEqual(self.r.sent,[("new","do")])
+        self.assertEqual(self.r.anchors,0)
+
     def test_unknown_blocked_no_send(self):
         self.add()
         for state in ("unknown","blocked"):

@@ -442,7 +442,7 @@ class Rpc:
         return (self._started and not self.isolated and not self.opening
                 and self.exe is not None
                 and _OFFICIAL_ENGINE.search(str(self.exe)) is not None
-                and _package_version(self.exe) == (26, 1215, 2850, 0))
+                and _package_version(self.exe) in {(26, 1215, 2850, 0), (26, 1215, 5372, 0)})
 
     def for_scheduler(self):
         """Only keep the two notifications used by the CCC worker."""

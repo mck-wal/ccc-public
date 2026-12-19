@@ -41,11 +41,14 @@ def check(engine, q):
             msg=f"五小时额度剩余 {100-q['five_used']:g}% · 请准备收尾"
             s.alerts.append(msg)
             s.db.execute("insert into events values(?,?)",(int(now),msg))
-    rpc=engine.client
-    if not rpc or not engine.owner:
+    if not engine.owner:
         return
+    connection_for=getattr(engine,"client_for",None)
     jobs=[j for j in s.jobs() if j["state"]=="running" and j["account"]==q["account"]]
     for job in jobs:
+        rpc=connection_for(job["kind"]) if callable(connection_for) else engine.client
+        if not rpc:
+            continue
         tid,turn=job["thread_id"],job["turn_id"]
         if not tid or not turn or s.excluded(dict(job,kind="resume")):
             continue
@@ -54,8 +57,11 @@ def check(engine, q):
                        and abs(reset-?)<=60""",(q["account"],q["pool"],tid,int(q["five_reset"]))).fetchone():
                 continue
         # The running client must have the same account as the isolated quota probe.
-        if rpc.call("account/rateLimits/read",{}).get("accountId")!=engine.owner:
-            return
+        try:
+            if rpc.call("account/rateLimits/read",{},timeout=8).get("accountId")!=engine.owner:
+                continue
+        except Exception:
+            continue
         with s.lock,s.db:
             if (not eligible(s,q,engine.now()) or engine.stop.is_set()
                     or s.excluded(dict(job,kind="resume")) or job not in s.jobs()

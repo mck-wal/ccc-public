@@ -31,7 +31,7 @@ class AnchorTests(unittest.TestCase):
         self.r.trigger = trigger
         self.schedule()
         self.assertIsNone(self.db.get("last_anchor") or None)
-        self.assertEqual(self.e.next_read, self.clock+120)
+        self.assertEqual(self.e.next_opening, self.clock+120)
         self.clock += 119
         self.e.step()
         self.assertEqual(len(attempts),1)

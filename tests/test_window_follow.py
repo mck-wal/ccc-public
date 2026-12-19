@@ -152,7 +152,7 @@ class WindowFollow(unittest.TestCase):
         self.clock+=100
         self.sample("active",25,self.clock+3900,3,self.clock+603000)
         self.e.schedule(self.r)
-        self.assertEqual([item[0] for item in self.r.sent],["orig"])
+        self.assertEqual([item[0] for item in self.r.sent],["orig","new"])
         self.assertEqual(next(j for j in self.db.jobs() if j["id"]==job)["due"],self.clock)
         self.assertEqual(self.r.anchors,0)
 

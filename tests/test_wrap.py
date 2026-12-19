@@ -52,6 +52,21 @@ class Wrap(unittest.TestCase):
         self.assertEqual(calls[0].args[1],dict(expectedTurnId="t",threadId="a",input=[dict(type="text",text="finish")]))
         self.assertEqual(len(self.s.alerts),2)
 
+    def test_low_quota_steers_each_job_only_through_its_connection(self):
+        new=self.s.add("appointment","fixture",str(self.folder),"gpt-6.2-sol","high")
+        self.s.change(new,"wait",state="sending",thread_id="appointment")
+        self.s.change(new,"sending",state="running",turn_id="appointment-turn")
+        another=Mock()
+        another.call.side_effect=lambda op,args,**kw: ({"accountId":"owner"}
+                                 if op=="account/rateLimits/read" else {"turnId":"appointment-turn"})
+        self.e.client_for={"resume":self.r,"new":another}.get
+        self.e.client=None
+        check(self.e,self.q)
+        first=[c.args[1]["threadId"] for c in self.r.call.call_args_list if c.args[0]=="turn/steer"]
+        second=[c.args[1]["threadId"] for c in another.call.call_args_list if c.args[0]=="turn/steer"]
+        self.assertEqual(first,["a"])
+        self.assertEqual(second,["appointment"])
+
     def test_unknown(self):
         self.r.call.side_effect=[{"accountId":"owner"},TimeoutError()]
         check(self.e,self.q)

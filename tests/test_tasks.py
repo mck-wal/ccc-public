@@ -14,7 +14,7 @@ class Tasks(unittest.TestCase):
         self.db.edit(b,priority=0,group='队列')
         self.assertEqual(self.db.jobs()[0]['folder'],'队列')
         self.e.step()
-        self.assertEqual(self.r.sent,[('new','do')])
+        self.assertEqual([tid for tid,_ in self.r.sent],['new','original'])
 
     def test_schedule(self):
         b=self.add()

@@ -141,10 +141,10 @@ class OpeningHandoff(unittest.TestCase):
         self.assertEqual(self.r.sends,0)
         self.assertEqual(self.db.openings(),[])
 
-    def test_pending_booked_task_gets_priority(self):
+    def test_future_appointment_does_not_block_idle_opening(self):
         self.db.add("ordinary","fixture",self.dir.name,"gpt-test","high",due=self.r.clock+30)
         self.tick()
-        self.assertEqual(self.r.sends,0)
+        self.assertEqual(self.r.sends,1)
 
     def test_first_two_reads_disagree_and_no_reservation_is_written(self):
         original=self.r.read

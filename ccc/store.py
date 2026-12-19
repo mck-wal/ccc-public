@@ -809,11 +809,14 @@ class Store:
             return bool(self.db.execute("""update pending_receipts set retry_at=0
                 where job=? and nonce=? and exists (select 1 from jobs j where j.id=job
                 and j.state='check' and j.account=?)""",(jid,nonce,self.get("account"))).rowcount)
-    def pending(self,now):
+    def pending(self,now,*,exclude_kinds=()):
+        excluded=frozenset(exclude_kinds)
         with self.lock:
             row=self.db.execute("""select p.*,j.account,j.kind from pending_receipts p join jobs j on j.id=p.job
                 where j.state='check' and p.retry_at<=? and p.thread=j.thread_id and p.previous=j.turn_id
-                and j.account=? order by p.retry_at,p.job limit 1""",(now,self.get("account"))).fetchone()
+                and j.account=? and not (? and j.kind='resume') and not (? and j.kind='new')
+                order by p.retry_at,p.job limit 1""",
+                (now,self.get("account"),"resume" in excluded,"new" in excluded)).fetchone()
             return dict(row) if row else None
     def defer_receipt(self,record,now):
         with self.lock,self.db:
