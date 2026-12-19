@@ -160,6 +160,15 @@ def _blocked(snapshot):
     )
 
 
+def dispatch_available(reply, pool, owner):
+    """A final official gate: a quota event or cached UI sample cannot authorize writing."""
+    snap=_snapshot(reply,pool)
+    return bool(snap is not None and owner and snap["account_id"]==owner
+                and snap["allowed"] is True and snap["spend_control"] is not _INVALID
+                and snap["limit_type"] is not _INVALID and not _blocked(snap)
+                and snap["five"] is not None and snap["week"] is not None)
+
+
 def _retry_at(snapshot):
     """Return a proven unblock time, or None when any blocking cause has no known reset."""
     full = _full_windows(snapshot)

@@ -200,8 +200,8 @@ class Engine:
         message=describe(old,q,now)
         if message:
             self.s.log(message)
-        if self.s.refresh_waits(q,now):
-            self.s.log("额度时间已变更，提前核对等待续作的会话")
+        if self.s.refresh_waits(q,now,previous=old):
+            self.s.log("额度窗口已恢复，提前核对符合条件的预约和续作")
         try:
             self.s.sample(q,self.now())
         except Exception:
@@ -213,7 +213,8 @@ class Engine:
                 self.s.log("重置雷达本机记录暂未更新")
         now=self.now()
         state=q["state"]
-        until=q.get("retry_at") if state=="blocked" else q.get("five_reset")
+        upcoming=[v for key in ("five_reset","week_reset") if (v:=_quota_reset(q.get(key))) is not None and v>now]
+        until=q.get("retry_at") if state=="blocked" else min(upcoming,default=None)
         interval=45 if state=="blocked" else 60
         if (self.active and state=="active" and self.s.get("wrap_enabled") and
                 (q.get("five_used") or 0)>=90-self.s.get("wrap_at")):
@@ -348,6 +349,11 @@ class Engine:
             return
         if q["state"]!="idle" or self.s.get("paused") or not self.s.get("timer"):
             return
+        hint=self.s.get("resume_probe") or {}
+        if (isinstance(self.watch,Watch) and self.s.get("recovery") and self.next_scan==0
+                and hint.get("account")==q.get("account") and hint.get("pool")==q.get("pool")
+                and hint.get("until",0)>self.now()):
+            return  # Discover just-recovered exact original turns before optional opening work.
         if any(j['state']=='wait' and j["due"]<=self.now()+60 and self.allowed(j,index) for j in jobs):
             return
         if not opening_can_reserve(self.s.get("last_anchor"),q,self.now()) or self.stop.is_set():
@@ -614,10 +620,6 @@ class Engine:
             native_queue_attempt=False
             def before_turn():
                 nonlocal phase
-                if native_queue_attempt and isinstance(rpc,Rpc):
-                    identity=rpc.call("account/rateLimits/read",{}).get("accountId")
-                    if not self.owner or identity!=self.owner:
-                        raise PermissionError("Original Codex account changed before queue admission")
                 if current_policy_stamp is not None:
                     # Never race a grant change that happens during the app-server
                     # resume/readback. Retry from the beginning without reserving
@@ -631,9 +633,10 @@ class Engine:
                     if fresh_stamp!=current_policy_stamp:
                         raise LoadInterrupted("Current permission changed during resume")
                 if new_appointment:
-                    account=rpc.call("account/rateLimits/read",{}).get("accountId")
-                    if not self.owner or account!=self.owner:
-                        raise PermissionError("账户已变更")
+                    if not isinstance(rpc,Rpc):
+                        account=rpc.call("account/rateLimits/read",{}).get("accountId")
+                        if not self.owner or account!=self.owner:
+                            raise PermissionError("账户已变更")
                     if wanted_section:
                         try:
                             native_sections.confirm_membership(rpc,tid,wanted_section)
@@ -641,6 +644,13 @@ class Engine:
                             raise
                         except Exception as exc:
                             raise native_sections.SectionUnavailable("提交前无法复核 Codex 分区") from exc
+                if isinstance(rpc,Rpc):
+                    from .quota import dispatch_available
+                    live=rpc.call("account/rateLimits/read",{"excludeResetCreditDetails":True})
+                    if not self.owner or not isinstance(live,dict) or live.get("accountId")!=self.owner:
+                        raise PermissionError("提交前 Codex 账户已变更或未确认")
+                    if not dispatch_available(live,s.get("pool"),self.owner):
+                        raise SubmissionPaused
                 with s.lock:
                     if expired(j,self.now()):
                         raise DeadlineReached
@@ -1066,6 +1076,8 @@ class Engine:
             with self.connection(isolated=True) as rpc:
                 self.schedule(rpc)
         delay=max(1,min(30,self.next_read-self.now()))
+        if self.owner and isinstance(self.watch,Watch) and self.s.get("recovery") and self.next_scan==0:
+            delay=min(delay,.25)
         future=[j['due'] for j in jobs if j['state']=='wait' and j['due']>self.now() and self.allowed(j,index)]
         future.extend(j["deadline"] for j in jobs if j["state"]=="wait" and j["deadline"]>self.now())
         end=self.s.get("pause_until")

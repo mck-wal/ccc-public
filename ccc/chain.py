@@ -45,10 +45,12 @@ def enqueue(store, steps, *, review=False):
                 raise ValueError(f"第 {index} 项任务的分组或优先级无效")
             if type(due) not in (int, float) or due < 0 or not isfinite(due):
                 raise ValueError(f"第 {index} 项任务的预约时间无效")
-            rows.append((title, prompt, cwd, model, effort, group.strip(), priority, due))
+            trigger=step.get("reset_trigger")
+            store.validate_reset_trigger(trigger,due,"")
+            rows.append((title, prompt, cwd, model, effort, group.strip(), priority, due, trigger))
 
         ids = []
-        for title, prompt, cwd, model, effort, group, priority, due in rows:
+        for title, prompt, cwd, model, effort, group, priority, due, trigger in rows:
             cur = store.db.execute("""insert into jobs
                 (kind,title,prompt,cwd,model,effort,account,thread_id,turn_id,
                  source,state,pos,due,priority,folder)
@@ -56,6 +58,8 @@ def enqueue(store, steps, *, review=False):
                        (select coalesce(max(pos),0)+1 from jobs),?,?,?)""",
                 (title, prompt, cwd, model, effort, account, due, priority, group))
             job_id = cur.lastrowid
+            if trigger is not None:
+                store.save_reset_trigger(job_id,trigger)
             if ids:
                 store.db.execute("insert into dependencies(child,parent) values(?,?)",
                                  (job_id, ids[-1]))

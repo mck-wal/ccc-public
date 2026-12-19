@@ -250,3 +250,15 @@ class QuotaReadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DispatchQuotaGateTests(unittest.TestCase):
+    def test_each_window_and_owner_must_allow_the_final_write(self):
+        from ccc.quota import dispatch_available
+        owner="account-stable-123"
+        self.assertTrue(dispatch_available(usage_reply(five=61,week=42),"codex",owner))
+        for payload in (usage_reply(five=100,week=42),usage_reply(five=61,week=100),
+                        usage_reply(five=100,week=100),usage_reply(allowed=False),
+                        usage_reply(account_id="wrong"),usage_reply(spendControlReached=True),
+                        usage_reply(secondary=None),usage_reply(rateLimitReachedType="rate_limit_reached")):
+            self.assertFalse(dispatch_available(payload,"codex",owner))

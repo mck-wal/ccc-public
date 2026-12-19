@@ -68,7 +68,7 @@ def resolve_due(choice, text, resets, now):
     return due
 
 
-def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced_parent=None):
+def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced_parent=None, reset_trigger=None):
     now = time.time() if now is None else now
     root = ttk.Frame(parent)
     root.pack(fill="x", padx=2, pady=2)
@@ -78,7 +78,9 @@ def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced
     time_row.grid(row=0, column=0, columnspan=4, sticky="ew")
     time_row.grid_columnconfigure(1, weight=1)
     time_label = ttk.Label(time_row, text="预约时间")
-    time_var = StringVar(value=PRESETS[0] if not due else "自定义时间")
+    original_choice = ({"five":PRESETS[1],"week":PRESETS[2]}.get(reset_trigger[0])
+                       if reset_trigger else None)
+    time_var = StringVar(value=original_choice or (PRESETS[0] if not due else "自定义时间"))
     reset_options = {}
     for title, key in ((PRESETS[1], "five_reset"), (PRESETS[2], "week_reset")):
         reset = _reset_snapshot(store, key, now)
@@ -86,7 +88,11 @@ def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced
             reset_options[title] = reset
         else:
             reset_options[f"{title}（不可用：当前账户重置快照缺失或过期）"] = None
+    if original_choice and original_choice not in reset_options:
+        reset_options.pop(f"{original_choice}（不可用：当前账户重置快照缺失或过期）", None)
+        reset_options[original_choice]=None
     labels = [PRESETS[0], *reset_options.keys(), PRESETS[3], PRESETS[4]]
+    time_changed=[False]
     time_choice = ttk.Combobox(time_row, textvariable=time_var, values=labels,
                                state="readonly", width=33)
     time_entry = ttk.Entry(time_row, width=24)
@@ -159,6 +165,7 @@ def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced
     root.columnconfigure(2, weight=1)
 
     def select_time(*_):
+        time_changed[0]=True
         choice = time_var.get()
         if choice == PRESETS[0]:
             time_entry.delete(0, "end")
@@ -183,10 +190,24 @@ def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced
         current_resets = dict(reset_options)
         for title, key in ((PRESETS[1], "five_reset"), (PRESETS[2], "week_reset")):
             current_resets[title] = _reset_snapshot(store, key, time.time())
-        due_value = resolve_due(choice, time_entry.get(), current_resets, time.time())
+        trigger=None
+        if original_choice==choice and not time_changed[0]:
+            due_value=due
+            if due==_ceil_minute(reset_trigger[1]):
+                trigger=reset_trigger
+        else:
+            due_value=resolve_due(choice,time_entry.get(),current_resets,time.time())
+            if choice in (PRESETS[1],PRESETS[2]):
+                window="five" if choice==PRESETS[1] else "week"
+                expected=current_resets[choice]
+                snapshot=store.get("quota")
+                observed=snapshot.get(window+"_used")
+                if snapshot.get(window+"_reset")!=expected or not store.quota_usage(observed):
+                    raise ValueError("额度快照已变化，请刷新后重新选择。")
+                trigger=(window,expected,observed)
         priority_value = {"高": 0, "普通": 1, "低": 2}.get(priority_var.get())
         if priority_value is None:
             raise ValueError("请选择有效优先级。")
         folder = group_var.get().strip()
-        return {"due": due_value, "priority": priority_value, "group": folder}
+        return {"due": due_value, "priority": priority_value, "group": folder, "reset_trigger": trigger}
     return collect

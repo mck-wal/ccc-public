@@ -456,10 +456,13 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
 
         advanced=box(body)
         advanced_body=box(body)
-        options=schedule_fields.build(body,(row["anchor"] or row["due"]) if row and not locked and not copy else 0,
+        reset_trigger=((row["reset_window"],int(row["reset_anchor"]),row["reset_observed"])
+                       if row and not locked and not copy and row.get("reset_window") else None)
+        options=schedule_fields.build(body,(row["due"] if reset_trigger else (row["anchor"] or row["due"]))
+                                      if row and not locked and not copy else 0,
             row["priority"] if row else 1,
             row["folder"] if row else (current_folder() if project_folder is None else project_folder),
-            store,advanced_parent=advanced_body)
+            store,advanced_parent=advanced_body,reset_trigger=reset_trigger)
         if locked:
             label(body,"已关联会话，保留原有执行时间。",9,MUTED).pack(fill="x")
         else:

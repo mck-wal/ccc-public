@@ -28,7 +28,7 @@ def open_chain(root,store,wake):
         dest=filedialog.askdirectory(parent=win,mustexist=True)
         if dest:path.set(dest)
     ttk.Button(folder,text="选择",command=choose).pack(side="right")
-    opts=schedule_fields.build(win,group="任务链")
+    opts=schedule_fields.build(win,group="任务链",store=store)
     from . import presets
     saved=line()
     ttk.Label(saved,text="本地模板  ").pack(side="left")

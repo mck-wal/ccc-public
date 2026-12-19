@@ -433,7 +433,9 @@ def _quota_schedule(snapshots, finished):
     if exhausted:
         next_check = max(sample[3] for sample in exhausted)
         # A live reading may only replace one unambiguous Codex limit.
-        if set(snapshots) == {"codex"} and len(exhausted) == 1:
+        if set(snapshots) == {"codex"}:
+            if {sample[1] for sample in exhausted}=={"primary","secondary"}:
+                return next_check, "both"
             return next_check, "five" if exhausted[0][1] == "primary" else "week"
         return next_check, None
     if set(snapshots) == {"codex"}:

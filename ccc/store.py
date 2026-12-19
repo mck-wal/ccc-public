@@ -1,5 +1,6 @@
 """Small transactional queue. One instance owns dispatch, UI shares this store."""
 import json
+from math import isfinite
 from collections import deque
 import sqlite3
 import threading
@@ -136,6 +137,9 @@ class Store:
                 remaining integer not null check(remaining between 1 and 9999))""")
             self.db.execute("""create table if not exists quota_waits(
                 job integer primary key,window text,original real,earliest real)""")
+            self.db.execute("""create table if not exists reset_appointments(
+                job integer primary key,window text not null,anchor real not null,
+                observed real not null,occurred integer not null default 0)""")
             self.db.execute("""create table if not exists appointment_defaults(
                 job integer primary key,model integer not null,effort integer not null)""")
             self.db.execute("""create table if not exists appointment_sections(
@@ -245,12 +249,14 @@ class Store:
             return [dict(r) for r in self.db.execute("""select jobs.*,coalesce(d.parent,0) parent_id,
                 coalesce(s.pattern,'') pattern,coalesce(s.anchor,0) anchor,coalesce(t.expires,0) deadline,
                 coalesce(c.remaining,0) remaining,coalesce(g.parent,0) review_parent,
-                coalesce(a.section_id,'') section_id
+                coalesce(a.section_id,'') section_id,
+                r.window reset_window,r.anchor reset_anchor,r.observed reset_observed
                 from jobs left join dependencies d on jobs.id=d.child left join schedules s on jobs.id=s.job
                 left join deadlines t on t.job=jobs.id
                 left join series_caps c on c.job=s.job
                 left join step_review g on g.child=jobs.id
                 left join appointment_sections a on a.job=jobs.id
+                left join reset_appointments r on r.job=jobs.id
                 where jobs.hidden_at=0
                 order by priority,pos,id""")]
     def hold_reason(self,j,rows=None,q=None):
@@ -490,7 +496,7 @@ class Store:
         if remaining and not pattern:
             raise ValueError("请先选择每天、工作日或每周")
     def add(self,title,prompt,cwd,model,effort,*,thread_id="",turn_id="",due=0,account=None,network=False,priority=1,group="",parent_id=0,pattern="",quota_hint=None,deadline=0,remaining=0,
-            permission_fingerprint=None,section_id=""):
+            permission_fingerprint=None,section_id="",reset_trigger=None):
         from .native_sections import valid_id
         if section_id!="" and (thread_id or not valid_id(section_id)):
             raise ValueError("新预约的 Codex 分区无效")
@@ -498,6 +504,7 @@ class Store:
                 not isinstance(permission_fingerprint,str) or len(permission_fingerprint)!=64 or
                 any(c not in "0123456789abcdef" for c in permission_fingerprint)):
             raise ValueError("原会话权限指纹无效")
+        self.validate_reset_trigger(reset_trigger,due,thread_id)
         self.validate_count(remaining,pattern)
         self.validate_deadline(deadline,0 if thread_id else due,pattern)
         if pattern:
@@ -535,6 +542,8 @@ class Store:
             if cur.rowcount:
                 if deadline:
                     self.db.execute("insert into deadlines values(?,?)",(cur.lastrowid,deadline))
+                if reset_trigger and due==self._reset_due(reset_trigger[1]):
+                    self.save_reset_trigger(cur.lastrowid,reset_trigger)
                 if section_id:
                     self.db.execute("insert into appointment_sections values(?,?)",(cur.lastrowid,section_id))
                 if pattern:
@@ -550,29 +559,95 @@ class Store:
             if cur.rowcount and network:
                 self.db.execute("update jobs set note='网络中断，等待重试',attempts=1,network=1 where id=?",(cur.lastrowid,))
             return cur.lastrowid if cur.rowcount else None
-    def refresh_waits(self,q,now):
-        """Shorten only known quota deadlines. Never move user bookings or retry delays."""
-        if q.get("pool")!="codex" or q.get("state") not in ("active","idle"):
+    @staticmethod
+    def _reset_due(anchor):
+        return ((anchor+59)//60)*60
+
+    @staticmethod
+    def quota_usage(value):
+        return type(value) in (int,float) and 0<=value<=100 and isfinite(value)
+
+    def validate_reset_trigger(self,trigger,due,thread_id):
+        if trigger is None:
+            return
+        if (thread_id or not isinstance(trigger,(tuple,list)) or len(trigger)!=3
+                or trigger[0] not in ("five","week") or type(trigger[1]) is not int
+                or not 0<trigger[1]<4_102_444_800 or not self.quota_usage(trigger[2])
+                or self._reset_due(trigger[1])!=due):
+            raise ValueError("额度预约必须对应一个有效的重置窗口和时间")
+
+    def save_reset_trigger(self,job,trigger):
+        self.db.execute("delete from reset_appointments where job=?",(job,))
+        if trigger is not None:
+            self.db.execute("insert into reset_appointments(job,window,anchor,observed) values(?,?,?,?)",
+                            (job,*trigger))
+
+    def refresh_waits(self,q,now,previous=None):
+        """Advance verified quota waits; fixed appointments and retry backoff stay put."""
+        pool=q.get("pool")
+        state=q.get("state")
+        if pool!="codex" or pool!=self.get("pool") or state not in ("active","idle","blocked"):
             return 0
         with self.lock,self.db:
             if not q.get("account") or q["account"]!=self.get("account"):
                 return 0
+            both=list(q.get(k+"_used") for k in ("five","week"))
+            can_run=(state in ("active","idle") and all(self.quota_usage(v) and v<100 for v in both))
+            count=0
+            pending=self.db.execute("""select r.*,j.due from reset_appointments r join jobs j on j.id=r.job
+                where j.account=? and j.kind='new' and j.state='wait' and j.submission='not_sent'
+                and j.due>?""",(q["account"],now)).fetchall()
+            for row in pending:
+                key=row["window"]
+                anchor=int(row["anchor"])
+                if row["due"]!=self._reset_due(anchor):
+                    continue
+                used=q.get(key+"_used")
+                reset=q.get(key+"_reset")
+                if not self.quota_usage(used) or type(reset) is not int or reset<=now:
+                    continue
+                delta=abs(reset-anchor)
+                occurred=bool(row["occurred"]) or now>=anchor
+                if not occurred:
+                    if delta<=5:
+                        if used>row["observed"]:
+                            self.db.execute("update reset_appointments set observed=? where job=?",(used,row["job"]))
+                    elif used<row["observed"] and used<100:
+                        # At zero usage Codex can return a moving idle estimate;
+                        # a new clock alone is never evidence of an early reset.
+                        occurred=True
+                        self.db.execute("update reset_appointments set occurred=1 where job=?",(row["job"],))
+                if occurred and can_run:
+                    self.db.execute("update jobs set due=?,note='额度重置已确认，等待预约提交复核' where id=?",
+                                    (now,row["job"]))
+                    self.save_reset_trigger(row["job"],None)
+                    count+=1
+            if not can_run or pool!="codex":
+                return count
             rows=self.db.execute("""select w.* from quota_waits w join jobs j on w.job=j.id
                 where j.account=? and j.kind='resume' and j.state='wait' and j.network=0
+                and j.submission='not_sent'
                 and j.due=w.original and j.due>? and w.earliest<=?""",(q["account"],now,now)).fetchall()
-            changed=0
             for row in rows:
                 key=row["window"]
-                reset=q.get(key+"_reset")
-                used=q.get(key+"_used")
-                if (not reset or reset<=now or abs(reset-row["original"])<=5
-                        or used is None or not 0<=used<90):
+                if key=="both":
+                    if any(type(q.get(k+"_reset")) is not int or q[k+"_reset"]<=now for k in ("five","week")):
+                        continue
+                elif key in ("five","week"):
+                    reset=q.get(key+"_reset")
+                    used=q.get(key+"_used")
+                    if (type(reset) is not int or reset<=now or abs(reset-row["original"])<=5
+                            or used>=90 and not (isinstance(previous,dict)
+                                and previous.get("account")==q["account"] and previous.get("pool")==pool
+                                and previous.get(key+"_used")==100)):
+                        continue
+                else:
                     continue
                 self.db.execute("update jobs set due=?,note='额度已提前恢复，等待复核原会话' where id=?",
                                 (now,row["job"]))
                 self.db.execute("delete from quota_waits where job=?",(row["job"],))
-                changed+=1
-            return changed
+                count+=1
+            return count
     def _anchor(self,due,pattern):
         from datetime import datetime
         from .repeat import next_time
@@ -858,6 +933,7 @@ class Store:
                                 (*fields.values(),job_id,expected))
             if cur.rowcount and (state in ("sending","cancel","stop") or "due" in fields):
                 self.db.execute("delete from quota_waits where job=?",(job_id,))
+                self.save_reset_trigger(job_id,None)
             if cur.rowcount and state and state!='check':
                 self.db.execute("delete from pending_receipts where job=?",(job_id,))
             if cur.rowcount and (state=="running" or (expected=="pause" and state=="wait")):
@@ -887,6 +963,9 @@ class Store:
     def edit(self,job_id,**fields):
         with self.lock:
             row=next(j for j in self.jobs() if j["id"]==job_id)
+            trigger_supplied="reset_trigger" in fields or "due" in fields
+            trigger=fields.pop("reset_trigger",None)
+            self.validate_reset_trigger(trigger,fields.get("due",row["due"]),row["thread_id"])
             parent=fields.pop("parent_id",row["parent_id"])
             if row["review_parent"] and parent!=row["parent_id"]:
                 raise ValueError("需确认前一步的任务不可更换前置任务。")
@@ -921,6 +1000,13 @@ class Store:
                 if not fields.get("model",row["model"]).strip() and fields.get("effort",row["effort"]):
                     raise ValueError("指定推理强度前请先选择模型")
             with self.db:
+                if trigger_supplied:
+                    anchor_due=fields.get("due",row["due"])
+                    if trigger and anchor_due!=self._reset_due(trigger[1]):
+                        trigger=None  # Keep workdays' explicit calendar restriction.
+                    if not (trigger and (trigger[0],trigger[1])==(row["reset_window"],row["reset_anchor"])
+                            and anchor_due==row["due"]):
+                        self.save_reset_trigger(job_id,trigger)
                 if section_id!=row["section_id"]:
                     self.db.execute("delete from appointment_sections where job=?",(job_id,))
                     if section_id:

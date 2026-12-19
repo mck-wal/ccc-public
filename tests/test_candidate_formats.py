@@ -51,7 +51,7 @@ class CandidateFormats(unittest.TestCase):
         ]
         self.file.write_text("".join(json.dumps(dict(type="event_msg",payload=row))+"\n" for row in events))
         self.assertEqual(candidate(self.file,self.now-1,include_window=True),
-                         ("x",self.now+800,False,None,self.now+60))
+                         ("x",self.now+800,False,"both",self.now+60))
 
     def test_single_weekly_limit_is_distinct_from_unavailable_evidence(self):
         ending = dict(type="task_complete",completed_at=self.now,turn_id="x",
