@@ -698,7 +698,7 @@ class Store:
                 (tid,jid,self.get("account"),tid))
             if not changed.rowcount:
                 raise ValueError("新会话或预约状态已变化")
-    def defer_active_writer(self,job,now,delays,interval=180):
+    def defer_active_writer(self,job,now,delays,interval=180,*,unverified_build=""):
         """Persist retries for an exact pre-receipt active-writer conflict until it clears."""
         if not delays or any(type(delay) is not int or delay<=0 for delay in delays):
             raise ValueError("active-writer retry delays must be positive integers")
@@ -725,6 +725,8 @@ class Store:
                 cadence=f"已持续占用 {count} 次，将每约 {delay//60} 分钟自动复核并重试"
             recovery="网络状态已恢复" if job.get("network") else "额度已恢复"
             note=f"{recovery}，原对话仍被 Codex 占用，正文未发送。{cadence}。可随时暂停或取消。"
+            if unverified_build:
+                note+=f" Codex {unverified_build} 的原生队列尚未通过兼容验收；仅重试原会话直连。"
             cur=self.db.execute("""update jobs set state='wait',due=?,note=?,writer_retries=?
                 where id=? and state='sending' and kind='resume' and account=? and thread_id=? and turn_id=?
                 and not exists (select 1 from pending_receipts where job=?)""",

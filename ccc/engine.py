@@ -79,6 +79,13 @@ class Engine:
     reconnect_at=_LaneField()
     retry_turn=_LaneField()
 
+    @property
+    def _lane(self):
+        return getattr(self._lane_local,"kind","new")
+    @_lane.setter
+    def _lane(self,kind):
+        self._lane_local.kind=kind
+
     @contextmanager
     def use_lane(self, kind):
         previous=self._lane
@@ -99,7 +106,11 @@ class Engine:
         self.watch=Watch()
         self.owner=None
         self.snap={}
-        self._lane="new"
+        self._lane_local=threading.local()
+        self._job_workers={}
+        self._maintenance_threads={}
+        self._turn_monitors={}
+        self._async_jobs=False
         self._lanes={
             kind: dict(opened=ExitStack(),client=None,check_at=0,missing_turn=None,
                        missing_count=0,monitor_failures=0,reconnect_at=0,retry_turn=None)
@@ -327,11 +338,9 @@ class Engine:
             except (ValueError,OSError,RuntimeError):
                 continue
 
-    def _schedule(self,probe):
-        q=self.probe(probe)
+    def _refresh_metadata(self,probe,q):
         if isinstance(probe,Rpc):
             self.check_external_resumes(probe,q)
-        self.s.expire_waits(self.now())
         from .closing import check
         try:
             check(self,q)
@@ -369,15 +378,61 @@ class Engine:
                 self.s.publish_native_sections(section_owner,native_sections.fetch(probe))
             except Exception:
                 self.s.publish_native_sections(section_owner,None)
+    def _start_maintenance(self,name,work,*args):
+        with self.s.lock:
+            if self.stop.is_set() or name in self._maintenance_threads:
+                return False
+            thread=threading.Thread(target=self._maintenance_worker,args=(name,work,args),
+                                    name=f"CCC {name}",daemon=True)
+            self._maintenance_threads[name]=thread
+            try:
+                thread.start()
+            except BaseException:
+                self._maintenance_threads.pop(name,None)
+                raise
+            return True
+
+    def _maintenance_worker(self,name,work,args):
+        try:
+            work(*args)
+        except Exception as exc:
+            self.s.log(f"{name} 暂不可用 · {type(exc).__name__}")
+        finally:
+            with self.s.lock:
+                self._maintenance_threads.pop(name,None)
+
+    def _refresh_metadata_isolated(self,q,owner):
+        if self.stop.is_set() or self.owner!=owner or self.s.get("account")!=q.get("account"):
+            return
+        with self.connection(isolated=True) as rpc:
+            found=rpc.call("account/rateLimits/read",{},timeout=8).get("accountId")
+            if found!=owner:
+                self.wake(force=True)
+                return
+            self._refresh_metadata(rpc,q)
+
+    def _schedule(self,probe):
+        q=self.probe(probe)
+        self.s.expire_waits(self.now())
+        if isinstance(probe,Rpc) and self._async_jobs:
+            if self.owner:
+                self._start_maintenance("会话和目录复核",self._refresh_metadata_isolated,dict(q),self.owner)
+        else:
+            self._refresh_metadata(probe,q)
         if q.get("state") not in ("active","idle") or self.stop.is_set():
             return
         jobs=self.s.jobs()
         index={j["id"]:j for j in jobs}
         busy={j["kind"] for j in jobs if j["state"] in ("running","sending")}
+        target_claims={}
+        for j in jobs:
+            if j["thread_id"] and (j["state"] in ("running","sending") or j.get("submission")=="unknown"):
+                target_claims.setdefault(j["thread_id"],set()).add(j["id"])
         candidates={}
         for job in jobs:
             kind=job["kind"]
-            if kind in busy or not self.eligible(job,index):
+            if (kind in busy or kind in self._job_workers or not self.eligible(job,index)
+                    or target_claims.get(job["thread_id"],set())-{job["id"]}):
                 continue
             order=(job["priority"],bool(job.get("writer_retries")),job["pos"])
             if kind not in candidates or order<candidates[kind][0]:
@@ -393,13 +448,61 @@ class Engine:
                     self.next_read=min(self.next_read,self.opening_admitted_until)
                     break
                 if bool(job.get("writer_retries"))==retries:
-                    self.dispatch(job)
+                    if self._async_jobs:
+                        self._start_job_worker(job["kind"],self._dispatch,job,self.owner)
+                    else:
+                        self.dispatch(job)
                     self.next_read=min(self.next_read,self.now()+15)
         # Let healthy due work open the account's window without an extra
         # pulse. A failed preflight does not acquire even the brief hold.
         run_jobs(False)
         self._maybe_open(probe,self.snap or q)
         run_jobs(True)
+
+    def _start_job_worker(self,kind,work,*args):
+        with self.s.lock:
+            if kind in self._job_workers or self.stop.is_set():
+                return False
+            worker=threading.Thread(target=self._job_worker,args=(kind,work,args),
+                                    name=f"CCC {kind}",daemon=True)
+            self._job_workers[kind]=worker
+            try:
+                worker.start()
+            except BaseException:
+                self._job_workers.pop(kind,None)
+                raise
+            return True
+
+    def _job_worker(self,kind,work,args):
+        try:
+            with self.use_lane(kind):
+                work(*args)
+        except Exception as exc:
+            self.s.log(f"{kind} 通道本次未完成 · {type(exc).__name__}")
+        finally:
+            with self.s.lock:
+                self._job_workers.pop(kind,None)
+            self.wake()
+
+    def _watch_lane(self,running):
+        fields=("check_at","missing_turn","missing_count","monitor_failures","reconnect_at","retry_turn")
+        for job in running:
+            if self.stop.is_set():
+                break
+            key=(job["id"],job["turn_id"])
+            saved={f:getattr(self,f) for f in fields}
+            try:
+                if key in self._turn_monitors:
+                    for f,v in self._turn_monitors[key].items():
+                        setattr(self,f,v)
+                elif len(running)>1:
+                    for f,v in zip(fields,(0,None,0,0,0,None)):
+                        setattr(self,f,v)
+                self.track(job)
+            finally:
+                self._turn_monitors[key]={f:getattr(self,f) for f in fields}
+                for f,v in saved.items():
+                    setattr(self,f,v)
 
     def _maybe_open(self,probe,q):
         if (self._opening_thread is not None or self._opening_work is not None
@@ -597,18 +700,20 @@ class Engine:
         self.client=None
         self.opened.close()
     def release(self):
-        for kind in self._lanes:
-            with self.use_lane(kind):
-                self._release_lane()
-        worker=self._opening_thread
         if self.stop.is_set():
             with self.s.lock:
-                checks=list(self._receipt_threads.values())
-            for check in checks:
-                check.join()
-        if worker is not None and self.stop.is_set():
-            worker.join()
-        elif worker is None and self._opening_work is not None:
+                workers=(list(self._receipt_threads.values())+list(self._job_workers.values())
+                         +list(self._maintenance_threads.values()))
+                if self._opening_thread is not None:
+                    workers.append(self._opening_thread)
+            for worker in workers:
+                if worker is not threading.current_thread():
+                    worker.join()
+        for kind in self._lanes:
+            if kind not in self._job_workers:
+                with self.use_lane(kind):
+                    self._release_lane()
+        if self._opening_thread is None and self._opening_work is not None:
             _,_,at,_=self._opening_work
             self.s.mark_opening_uncertain(at,preserve_status=True)
             self._close_opening()
@@ -617,17 +722,19 @@ class Engine:
     def dispatch(self,j):
         with self.use_lane(j["kind"]):
             return self._dispatch(j)
-    def _dispatch(self,j):
+    def _dispatch(self,j,expected_owner=None):
         s=self.s
         jid=j['id']
+        dispatch_owner=expected_owner or self.owner
         text=j["prompt"].strip() or s.get("template").strip() or DEFAULT
         with s.lock:
             fresh=next((r for r in s.jobs() if r["id"]==jid),None)
             if fresh!=j or not self.eligible(j) or self.stop.is_set():
                 return
-            if j["thread_id"] and any(
-                    r["id"]!=jid and r["thread_id"]==j["thread_id"]
-                    and (r["state"] in ("sending","running") or r.get("submission")=="unknown")
+            if any(r["id"]!=jid and (
+                    r["kind"]==j["kind"] and r["state"] in ("sending","running")
+                    or j["thread_id"] and r["thread_id"]==j["thread_id"]
+                    and (r["state"] in ("sending","running") or r.get("submission")=="unknown"))
                     for r in s.jobs()):
                 return
             if not s.change(jid,"wait",state="sending",note="准备提交"):
@@ -654,7 +761,7 @@ class Engine:
                          not new_appointment and not j["model"].startswith("gpt-"))):
                 raise ValueError("模型、目录或强度不可用")
             if s.get("avoid_busy"):
-                busy=self.watch.busy(j,self.owner,self.now())
+                busy=self.watch.busy(j,dispatch_owner,self.now())
                 if busy:
                     s.change(jid,"sending",state="wait",due=self.now()+90,note=busy)
                     return
@@ -692,7 +799,16 @@ class Engine:
                         return
                 elif original["status"]!="empty":
                     raise ValueError("新会话已被使用")
-            q=self.probe(rpc)
+            if self._async_jobs and isinstance(rpc,Rpc):
+                owner=dispatch_owner
+                if not owner:
+                    raise SubmissionPaused
+                q=self._opening_quota(rpc,owner,s.get("pool"))
+                if q.get("account")!=j["account"] or q.get("pool")!=s.get("pool"):
+                    raise PermissionError("提交前 Codex 账户或额度池已变更")
+            else:
+                q=self.probe(rpc)
+                dispatch_owner=self.owner
             if expired(j,self.now()):
                 raise DeadlineReached
             if self.stop.is_set() or not self.allowed(j) or q["state"] not in ("idle","active"):
@@ -755,7 +871,7 @@ class Engine:
             if j["kind"]=="resume" and isinstance(self.watch,Watch):
                 from .guard import permission_fingerprint
                 baseline=j.get("permission_fingerprint")  # Audit only; never restore an old grant.
-                saved_permissions=self.watch.permissions(tid,self.owner)
+                saved_permissions=self.watch.permissions(tid,dispatch_owner)
                 try:
                     current_policy_stamp=permission_fingerprint(*saved_permissions)
                 except (ValueError, TypeError, PermissionError) as exc:
@@ -773,7 +889,7 @@ class Engine:
                     # resume/readback. Retry from the beginning without reserving
                     # or sending, then apply only the newly approved grant.
                     try:
-                        fresh_stamp=permission_fingerprint(*self.watch.permissions(tid,self.owner))
+                        fresh_stamp=permission_fingerprint(*self.watch.permissions(tid,dispatch_owner))
                     except PermissionError:
                         raise
                     except (OSError, sqlite3.Error) as exc:
@@ -783,7 +899,7 @@ class Engine:
                 if new_appointment:
                     if not isinstance(rpc,Rpc):
                         account=rpc.call("account/rateLimits/read",{}).get("accountId")
-                        if not self.owner or account!=self.owner:
+                        if not dispatch_owner or account!=dispatch_owner:
                             raise PermissionError("账户已变更")
                     if wanted_section:
                         try:
@@ -795,9 +911,9 @@ class Engine:
                 if isinstance(rpc,Rpc):
                     from .quota import dispatch_available
                     live=rpc.call("account/rateLimits/read",{"excludeResetCreditDetails":True})
-                    if not self.owner or not isinstance(live,dict) or live.get("accountId")!=self.owner:
+                    if not dispatch_owner or not isinstance(live,dict) or live.get("accountId")!=dispatch_owner:
                         raise PermissionError("提交前 Codex 账户已变更或未确认")
-                    if not dispatch_available(live,s.get("pool"),self.owner):
+                    if not dispatch_available(live,s.get("pool"),dispatch_owner):
                         raise SubmissionPaused
                 with s.lock:
                     if expired(j,self.now()):
@@ -881,8 +997,11 @@ class Engine:
         except Exception as exc:
             name=type(exc).__name__
             if phase=="resuming" and j["kind"]=="resume" and isinstance(exc,ActiveWriterError):
+                build=(rpc.unverified_owner_queue_build()
+                       if isinstance(rpc,Rpc) and not j.get("network") else "")
                 deferred=s.defer_active_writer(
-                    j,self.now(),ACTIVE_WRITER_RETRY_DELAYS,ACTIVE_WRITER_RETRY_INTERVAL)
+                    j,self.now(),ACTIVE_WRITER_RETRY_DELAYS,ACTIVE_WRITER_RETRY_INTERVAL,
+                    unverified_build=build)
                 if deferred:
                     s.log(f"#{jid} {deferred['note']}")
                     return
@@ -1120,11 +1239,6 @@ class Engine:
             if (self.stop.is_set() or self.s.get("account")!=record["account"]
                     or self.owner!=owner):
                 return False
-            if expected_owner is not None and any(
-                    j["id"]!=record["job"] and j["kind"]==record["kind"]
-                    and j["state"] in ("sending","running") for j in self.s.jobs()):
-                self.s.defer_receipt(record,now)
-                return False
             recovered=(self.s.reconcile(record,turn,now,interleaved=True) if interleaved
                        else self.s.reconcile(record,turn,now))
         if recovered:
@@ -1140,7 +1254,7 @@ class Engine:
             return
         with self.s.lock:
             for _ in range(2):
-                excluded=set(running)|self._receipt_threads.keys()
+                excluded=set(self._receipt_threads)
                 record=self.s.pending(now,exclude_kinds=excluded)
                 if not record:
                     return
@@ -1185,6 +1299,23 @@ class Engine:
                     pass
                 status="withdrawal_uncertain"
         self.s.record_native_queue_observation(record,status,now)
+    def _scan_due(self,owner,account,now):
+        if self.stop.is_set() or self.owner!=owner or self.s.get("account")!=account:
+            return
+        try:
+            hint=self.s.get("resume_probe")
+            recovered=(isinstance(hint,dict) and hint.get("account")==account
+                       and hint.get("pool")==self.s.get("pool") and isinstance(hint.get("until"),(int,float))
+                       and now<hint["until"]<=now+300)
+            self.watch.scan(self.s,owner,account,rpc_factory=lambda:self.connection(isolated=True),
+                            now=int(now),recovered_quota=recovered)
+            self.s.report_status(scan=self.now(),scan_failed=False)
+        except Exception as exc:
+            self.s.report_status(scan_failed=True)
+            if now-self.last_scan_error>600:
+                self.s.log("本机会话索引不可用 · "+type(exc).__name__)
+                self.last_scan_error=now
+
     def step(self):
         if self.stop.is_set():
             return 0
@@ -1220,20 +1351,10 @@ class Engine:
             self.collect_usage()
         if self.owner and self.s.get("recovery") and now>=self.next_scan:
             self.next_scan=now+25
-            try:
-                hint=self.s.get("resume_probe")
-                recovered=(isinstance(hint,dict) and hint.get("account")==self.s.get("account")
-                    and hint.get("pool")==self.s.get("pool") and isinstance(hint.get("until"),(int,float))
-                    and now<hint["until"]<=now+300)
-                self.watch.scan(self.s,self.owner,self.s.get("account"),
-                                 rpc_factory=lambda:self.connection(isolated=True),now=int(now),
-                                 recovered_quota=recovered)
-                self.s.report_status(scan=self.now(),scan_failed=False)
-            except Exception as exc:
-                self.s.report_status(scan_failed=True)
-                if now-self.last_scan_error>600:
-                    self.s.log("本机会话索引不可用 · "+type(exc).__name__)
-                    self.last_scan_error=now
+            if self._async_jobs:
+                self._start_maintenance("中断会话发现",self._scan_due,self.owner,self.s.get("account"),now)
+            else:
+                self._scan_due(self.owner,self.s.get("account"),now)
         jobs=self.s.jobs()
         running={j["kind"]:j for j in jobs if j["state"]=="running"}
         self.active=bool(running)
@@ -1249,12 +1370,22 @@ class Engine:
         elif self.recover_receipt(now,exclude_kinds=running):
             jobs=self.s.jobs()
         tracked=False
+        active_turns={(j["id"],j["turn_id"]) for j in jobs if j["state"]=="running"}
+        for key in set(self._turn_monitors)-active_turns:
+            self._turn_monitors.pop(key,None)
         for kind in ("resume","new"):
+            if kind in self._job_workers:
+                continue
             with self.use_lane(kind):
-                current=next((j for j in jobs if j["kind"]==kind and j["state"]=="running"),None)
+                current=[j for j in jobs if j["kind"]==kind and j["state"]=="running"]
                 if current:
-                    tracked=True
-                    self.track(current)
+                    if self._async_jobs:
+                        if now>=self._lanes[kind].get("poll_at",0):
+                            self._lanes[kind]["poll_at"]=now+2
+                            self._start_job_worker(kind,self._watch_lane,current)
+                    else:
+                        tracked=True
+                        self._watch_lane(current)
                 elif self.client:
                     fresh=getattr(self.client,"_ccc_appointment_threads",{})
                     waiting={j["thread_id"] for j in jobs if j["kind"]==kind
@@ -1293,6 +1424,7 @@ class Engine:
                 delay=min(.35,delay)
         return min(2,delay) if (self.active or self._opening_work is not None) else delay
     def run(self):
+        self._async_jobs=True
         try:
             while not self.stop.is_set():
                 self.woken.clear()
@@ -1312,6 +1444,8 @@ class Engine:
                                 "后台检查失败 · "+type(exc).__name__)
                         self.s.log(f"{reason}，将自动重试")
                     for kind in self._lanes:
+                        if kind in self._job_workers:
+                            continue
                         with self.use_lane(kind):
                             if getattr(self.client,"_failure",None):
                                 self.s.log("后台连接已断开，将重新读取原会话状态，不重复提交")

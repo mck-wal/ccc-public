@@ -1,4 +1,5 @@
 import unittest
+from threading import Event
 from unittest.mock import patch
 from tests import test_engine as base
 from ccc import quota
@@ -19,6 +20,13 @@ class ReadRecovery(unittest.TestCase):
                 return {"account":None,"state":"unknown","pool":pool}
             return original(rpc,pool)
         self.r.read=read
+        submitted=Event()
+        original_resume=self.r.resume
+        def dispatched(*args):
+            result=original_resume(*args)
+            submitted.set()
+            return result
+        self.r.resume=dispatched
         delays=[]
         def wake(delay):
             delays.append(delay)
@@ -28,11 +36,14 @@ class ReadRecovery(unittest.TestCase):
                 self.assertIsNone(self.e.owner)
                 self.clock+=delay
             else:
+                # The new independent lane sends asynchronously. Observe its
+                # actual result before simulating a shutdown.
+                self.assertTrue(submitted.wait(2))
                 self.e.stop.set()
         with patch.object(self.e.woken,"wait",side_effect=wake):
             self.e.run()
         self.assertEqual(delays[0],5)
-        self.assertEqual(len(self.r.sent),1)
+        self.assertEqual(self.r.sent,[("original",base.DEFAULT)])
         self.assertEqual(self.e.retry,0)
         self.assertEqual(self.db.jobs()[0]["state"],"running")
 

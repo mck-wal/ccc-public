@@ -437,12 +437,22 @@ class Rpc:
         except (OSError, ValueError, TypeError):
             raise TransportError("Could not write to Codex app-server") from None
 
+    @staticmethod
+    def _owner_queue_builds():
+        return {(26, 1215, 2850, 0), (26, 1215, 5372, 0)}
+
     def supports_owner_queue(self):
         """Allow cross-process dispatch only on a verified official Windows build."""
         return (self._started and not self.isolated and not self.opening
                 and self.exe is not None
                 and _OFFICIAL_ENGINE.search(str(self.exe)) is not None
-                and _package_version(self.exe) in {(26, 1215, 2850, 0), (26, 1215, 5372, 0)})
+                and _package_version(self.exe) in self._owner_queue_builds())
+
+    def unverified_owner_queue_build(self):
+        if self.exe is None or _OFFICIAL_ENGINE.search(str(self.exe)) is None:
+            return ""
+        version=_package_version(self.exe)
+        return ".".join(map(str,version)) if version and version not in self._owner_queue_builds() else ""
 
     def for_scheduler(self):
         """Only keep the two notifications used by the CCC worker."""
