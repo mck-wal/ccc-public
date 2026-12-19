@@ -1,5 +1,5 @@
 from tests import test_chain as base
-from ccc.chain import enqueue
+from tests.test_chain import legacy_jobs
 from ccc.store import Store
 import unittest
 
@@ -10,7 +10,7 @@ class Guard(unittest.TestCase):
     rows=base.Chain.rows
 
     def test_cannot_bypass_using_edit_pause_or_restart(self):
-        a,b=enqueue(self.db,self.rows(),review=True)
+        a,b=legacy_jobs(self.db,self.rows(),review=True)
         self.db.change(a,"wait",state="running")
         self.db.change(a,"running",state="done")
         self.db.action(b,"pause")
@@ -27,7 +27,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.r.sent,[("new","two")])
 
     def test_approval_preserves_pause(self):
-        a,b=enqueue(self.db,self.rows(),review=True)
+        a,b=legacy_jobs(self.db,self.rows(),review=True)
         self.db.change(a,"wait",state="running")
         self.db.change(a,"running",state="done")
         self.db.action(b,"pause")
@@ -35,7 +35,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.db.jobs()[1]["state"],"pause")
 
     def test_cancelled_chain_never_released(self):
-        a,b=enqueue(self.db,self.rows(),review=True)
+        a,b=legacy_jobs(self.db,self.rows(),review=True)
         self.db.action(b,"cancel")
         self.db.change(a,"wait",state="running")
         self.db.change(a,"running",state="done")

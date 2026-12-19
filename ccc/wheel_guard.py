@@ -29,7 +29,11 @@ def _scroll_view(view, event):
         view._ccc_wheel_remainder = accumulated - notches * 120
         units = -notches * 3
     if units:
-        view.yview_scroll(units, "units")
+        viewport=getattr(view,"_ccc_frame_viewport",None)
+        if viewport is not None:
+            viewport.scroll_units(units)
+        else:
+            view.yview_scroll(units, "units")
 
 
 def register_scroll_area(container, target, *, enabled=None):

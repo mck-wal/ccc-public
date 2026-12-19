@@ -1,7 +1,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 from tests import test_chain as fixture
-from ccc.chain import enqueue
+from tests.test_chain import legacy_jobs
 
 
 class ChainScan(TestCase):
@@ -10,7 +10,7 @@ class ChainScan(TestCase):
     rows=fixture.Chain.rows
 
     def test_one_snapshot_per_phase_when_all_steps_blocked(self):
-        ids=enqueue(self.db,self.rows()*15)
+        ids=legacy_jobs(self.db,self.rows()*15)
         self.db.action(ids[0],"pause")
         with patch.object(self.db,"jobs",wraps=self.db.jobs) as load:
             self.e.step()
@@ -18,7 +18,7 @@ class ChainScan(TestCase):
         self.assertEqual(self.r.sent,[])
 
     def test_final_claim_rechecks_live_parent(self):
-        a,b=enqueue(self.db,self.rows())
+        a,b=legacy_jobs(self.db,self.rows())
         self.db.change(a,"wait",state="running")
         self.db.change(a,"running",state="done")
         original=self.db.jobs()

@@ -58,6 +58,31 @@ class UiSmokeTests(unittest.TestCase):
                         self.assertTrue(book.nametowidget(tab).winfo_viewable())
         self.assertEqual(self.errors,[])
 
+    def test_single_appointment_stays_available_without_bulk_chain_entry(self):
+        ui.build(self.root,self.store,lambda *_:None,lambda:False,lambda _value:None,lambda:None)
+        self.root.update()
+        buttons=[w for w in walk(self.root) if isinstance(w,(tk.Button,ttk.Button))]
+        captions={w.cget("text") for w in buttons}
+        self.assertFalse({"按顺序预约多个任务","创建任务链"} & captions)
+        next(w for w in buttons if w.winfo_ismapped() and w.cget("text")=="＋ 预约新对话").invoke()
+        self.root.update()
+        self.assertTrue(any(isinstance(w,tk.Toplevel) and w.title()=="预约新对话" for w in walk(self.root)))
+        self.assertEqual(self.errors,[])
+
+    def test_radar_history_and_opening_render_distinct_icons(self):
+        from ccc.ui_style import icon
+        for scale in (1,1.5,2):
+            icons={name:icon(self.root,name,"#ffffff",scale)
+                   for name in ("重置雷达","额度历史","自动开启用量")}
+            masks={name:{(x,y) for x in range(i.width()) for y in range(i.height())
+                         if not i.transparency_get(x,y)} for name,i in icons.items()}
+            self.assertEqual(len({frozenset(mask) for mask in masks.values()}),3)
+            pane=round(4*scale),round(8*scale)
+            radar_sweep=round(15*scale),round(3*scale)
+            self.assertIn(pane,masks["自动开启用量"])
+            self.assertIn(radar_sweep,masks["重置雷达"])
+            self.assertNotIn(radar_sweep,masks["额度历史"])
+
     def test_raw_usage_view_renders_and_reselection_starts_at_latest(self):
         now=time.time()
         data=[{"turn":str(i),"ts":now-i*60,"title":f"会话 {i}","model":"gpt-test",

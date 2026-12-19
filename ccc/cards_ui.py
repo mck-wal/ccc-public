@@ -524,13 +524,14 @@ class _CardsPage:
     def _build(self):
         self.scroll = tk.Canvas(self.page, bg=BG, highlightthickness=0, bd=0)
         scrollbar = ttk.Scrollbar(self.page, orient="vertical", command=self.scroll.yview)
-        self.scroll.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self.scroll.pack(side="left", fill="both", expand=True)
+        from .scroll_viewport import FrameViewport
+        self.page.grid_propagate(False)
+        self.page.grid_rowconfigure(0,weight=1)
+        self.page.grid_columnconfigure(0,weight=1)
+        self.scroll.grid(row=0,column=0,sticky="nsew")
         self.content = tk.Frame(self.scroll, bg=BG)
-        self.canvas_window = self.scroll.create_window((0, 0), window=self.content, anchor="nw")
-        self.content.bind("<Configure>", self._update_scrollregion)
-        self.scroll.bind("<Configure>", self._resize_content)
+        self.form_view=FrameViewport(self.scroll,self.content,scrollbar)
+        self.scroll.bind("<Configure>",lambda _e:self._schedule_daily_hover_refresh(),add="+")
         self.page.bind_all("<MouseWheel>", self._mousewheel, add="+")
         self.page.bind_all("<Button-4>", self._mousewheel_linux, add="+")
         self.page.bind_all("<Button-5>", self._mousewheel_linux, add="+")
@@ -735,7 +736,7 @@ class _CardsPage:
         ]
         view.insert("end", "\n".join(lines))
         view.configure(state="disabled")
-        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(0, 10))
+        ttk.Button(win, text="关闭", command=win.destroy).pack(side="bottom",before=holder,pady=(0, 10))
         win.bind("<Escape>", lambda _event: win.destroy())
         show_centered(win, host, (640, 430))
 
@@ -1243,14 +1244,8 @@ class _CardsPage:
                                bg=BG, fg=MUTED, font=(FONT, 8), anchor="w")
         self.status.pack(fill="x", padx=17, pady=(7, 12))
 
-    def _resize_content(self, event):
-        width = max(1, event.width)
-        self.scroll.itemconfigure(self.canvas_window, width=width)
-        self.content.configure(width=width)
-
     def _update_scrollregion(self, _event=None):
-        if self.scroll.winfo_exists():
-            self.scroll.configure(scrollregion=self.scroll.bbox("all"))
+        self.form_view.refresh()
 
     def _cancel_after(self, attribute):
         after_id = getattr(self, attribute, None)
@@ -1326,7 +1321,7 @@ class _CardsPage:
             return None
         steps = self._wheel_units(event)
         if steps:
-            self.scroll.yview_scroll(steps, "units")
+            self.form_view.scroll_units(steps)
             self._schedule_daily_hover_refresh()
         # Even a fractional wheel event must not run TCombobox::Scroll.
         return "break"
@@ -1357,7 +1352,7 @@ class _CardsPage:
             return None
         steps = self._wheel_units(event)
         if steps:
-            self.scroll.yview_scroll(steps, "units")
+            self.form_view.scroll_units(steps)
             self._schedule_daily_hover_refresh()
         return "break"
 

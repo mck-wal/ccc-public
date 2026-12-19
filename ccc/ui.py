@@ -133,6 +133,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     from .overview import summary
     from .hover_help import HoverHelp
     from .wheel_guard import install as install_wheel_guard, register_scroll_area
+    from .scroll_viewport import FrameViewport
     install_wheel_guard(root)
     root.configure(bg=BG)
     help_by_path={}
@@ -178,15 +179,13 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     settings_group=tabs.page("设置",True)
     usage,projects,contexts,following=[tabs.subpage(more,n) for n in ("统计与导出","项目","上下文","跟踪")]
     settings_page,template,wrap=[tabs.subpage(settings_group,n) for n in ("常规","继续原会话的提示词","低额度收尾提醒")]
-    settings_view=tk.Canvas(settings_page,bg=PANEL,highlightthickness=0)
+    settings_view=tk.Canvas(settings_page,bg=PANEL,highlightthickness=0,bd=0)
     settings_scroll=ttk.Scrollbar(settings_page,orient="vertical",command=settings_view.yview)
-    settings_view.configure(yscrollcommand=settings_scroll.set)
-    settings_scroll.pack(side="right",fill="y")
-    settings_view.pack(side="left",fill="both",expand=True)
+    settings_page.rowconfigure(0,weight=1)
+    settings_page.columnconfigure(0,weight=1)
+    settings_view.grid(row=0,column=0,sticky="nsew")
     settings=box(settings_view)
-    settings_window=settings_view.create_window((0,0),window=settings,anchor="nw")
-    settings.bind("<Configure>",lambda _e:settings_view.configure(scrollregion=settings_view.bbox("all")))
-    settings_view.bind("<Configure>",lambda e:settings_view.itemconfigure(settings_window,width=e.width))
+    FrameViewport(settings_view,settings,settings_scroll)
     register_scroll_area(settings_page,settings_view)
     def settings_wheel(event):
         widget=event.widget
@@ -310,15 +309,6 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     reserve_new=button(actions,"＋ 预约新对话",lambda:edit(None),True)
     reserve_new.pack(side="right")
     explain(reserve_new,"new")
-    def chain_editor():
-        if not store.get("catalog"):
-            wake(True)
-            return notice("正在刷新本机原生模型目录，请稍后再打开任务链。")
-        from .chain_ui import open_chain
-        open_chain(root,store,wake)
-    batch_button=button(actions,"按顺序预约多个任务",chain_editor)
-    batch_button.pack(side="right",padx=5)
-    explain(batch_button,"batch")
     refresh_home=dashboard.preview(main,store,lambda:tabs.select(tasks),
         lambda jid,op:dashboard_task_action(jid,op))
     def refresh_home_with_help():
@@ -364,16 +354,12 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         d.minsize(390,430)
         d.grid_rowconfigure(0,weight=1)
         d.grid_columnconfigure(0,weight=1)
-        viewport=tk.Canvas(d,bg=PANEL,highlightthickness=0)
+        viewport=tk.Canvas(d,bg=PANEL,highlightthickness=0,bd=0)
         scrollbar=ttk.Scrollbar(d,orient="vertical",command=viewport.yview)
-        viewport.configure(yscrollcommand=scrollbar.set)
         viewport.grid(row=0,column=0,sticky="nsew")
-        scrollbar.grid(row=0,column=1,sticky="ns")
         body=tk.Frame(viewport,bg=PANEL,padx=10,pady=7)
-        body_window=viewport.create_window((0,0),window=body,anchor="nw")
-        body.bind("<Configure>",lambda _e:viewport.configure(scrollregion=viewport.bbox("all")))
-        viewport.bind("<Configure>",lambda e:viewport.itemconfigure(body_window,width=e.width))
-        d.bind("<MouseWheel>",lambda e:viewport.yview_scroll(int(-e.delta/120),"units"))
+        form_view=FrameViewport(viewport,body,scrollbar)
+        form_view.bind_wheel(d)
         fields={}
         locked=bool(row and row["thread_id"])
         resume=row and row["kind"]=="resume"
@@ -512,8 +498,11 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 advanced_body.pack(fill="x",pady=2)
             else:
                 advanced_body.pack_forget()
-                viewport.yview_moveto(0)
             advanced_toggle.configure(text="收起高级选项 ▴" if opened else "高级选项 ▾")
+            if d.winfo_viewable():
+                show_centered(d,root,(d.winfo_width(),500),scroll=(body,viewport))
+                d.update_idletasks()
+                form_view.refresh(top=not opened)
         advanced_toggle=ttk.Button(advanced,text="高级选项 ▾",command=toggle_advanced)
         advanced_toggle.pack(anchor="w")
 
@@ -635,7 +624,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         button(footer,"保存任务" if row else "保存预约",save,True).pack(side="right")
         button(footer,"取消",d.destroy,style="Quiet.TButton").pack(side="right",padx=(0,8))
         d.bind("<Escape>",lambda _e:d.destroy())
-        show_centered(d,root,(660,520))
+        show_centered(d,root,(660,500),scroll=(body,viewport))
+        d.update_idletasks()
+        form_view.refresh(top=True)
         d.grab_set()
         content.focus_set()
     bar=box(tasks)
@@ -814,8 +805,10 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             store.set(handoffs=notes)
             win.destroy()
             if draft and value:edit(None,initial_text=value)
-        button(win,"保存交接",save_note,True).pack(side="right")
-        button(win,"保存并填入新预约",lambda:save_note(True)).pack(side="left")
+        footer=tk.Frame(win,bg=PANEL)
+        footer.pack(side="bottom",before=txt,fill="x")
+        button(footer,"保存交接",save_note,True).pack(side="right")
+        button(footer,"保存并填入新预约",lambda:save_note(True)).pack(side="left")
         show_centered(win,root)
         win.grab_set()
     handoff_button=button(filters,"项目交接",handoff)
@@ -992,7 +985,11 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 return
             wake(True)
             win.destroy()
-        button(win,"保存规则",apply,True).pack(anchor="e")
+        buttons=tk.Frame(win,bg=PANEL)
+        buttons.pack(side="bottom",before=area,fill="x")
+        button(buttons,"保存规则",apply,True).pack(side="right")
+        button(buttons,"取消",win.destroy).pack(side="right",padx=8)
+        win.bind("<Escape>",lambda _event:win.destroy())
         show_centered(win,root)
     group_controls=box(settings)
     group_controls.pack(fill="x")

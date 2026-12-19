@@ -5,7 +5,7 @@ from ccc.help_text import HELP_TEXT, help_text
 
 EXPECTED_KEYS = {
     "timer", "resume", "schedule", "network", "wrap", "wrap_settings",
-    "pause", "timed_pause", "new", "batch", "five", "week",
+    "pause", "timed_pause", "new", "five", "week",
     "refresh", "check", "usage", "tasks",
 }
 

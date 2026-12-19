@@ -108,13 +108,13 @@ class PricingTest(unittest.TestCase):
         win = next(w for w in page.page.winfo_children() if isinstance(w, tk.Toplevel))
         text = next(w for holder in win.winfo_children() for w in holder.winfo_children()
                     if isinstance(w, tk.Text))
-        outer = Mock(wraps=page.scroll)
-        page.scroll = outer
+        outer = Mock(wraps=page.form_view)
+        page.form_view = outer
         for widget in (text, win, text.master):
             self.assertIsNone(page._mousewheel(SimpleNamespace(widget=widget, delta=-120)))
-        outer.yview_scroll.assert_not_called()
+        outer.scroll_units.assert_not_called()
         self.assertEqual(page._mousewheel(SimpleNamespace(widget=page.page, delta=-120)), "break")
-        outer.yview_scroll.assert_called_once()
+        outer.scroll_units.assert_called_once()
 
     def test_web_uses_explicit_comparables_not_arbitrary_aliases(self):
         records = [row(str(i), m) for i, m in enumerate(p.WEB_REFERENCE)]

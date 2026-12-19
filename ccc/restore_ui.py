@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from .restore import preview, apply
 from .appointment import title_preview, model_label
-from .dialog_position import show_centered
+from .dialog_position import show_centered, wrap_to
 
 
 def _format_due(value):
@@ -22,7 +22,9 @@ def open_restore(root, store, wake):
     win.minsize(680, 380)
     ttk.Label(win, text="选择本地 .sqlite3 备份，先预览可恢复的预约。").pack(anchor="w", padx=12, pady=(12, 6))
     notice = "仅导入未关联会话的等待/暂停普通预约。恢复后全部暂停，不替换原数据，不恢复周期或自动开关，有依赖的任务会跳过。"
-    ttk.Label(win, text=notice, wraplength=780).pack(anchor="w", padx=12, pady=(0, 10))
+    help_label=ttk.Label(win,text=notice,wraplength=780,justify="left")
+    help_label.pack(fill="x",padx=12,pady=(0,10))
+    wrap_to(help_label,win,padding=24)
     frame = ttk.Frame(win)
     frame.pack(fill="both", expand=True, padx=12)
     cols = ("title", "model", "due", "id")
@@ -30,8 +32,11 @@ def open_restore(root, store, wake):
     for key, label, width in (("title", "标题", 250), ("model", "模型", 150), ("due", "原计划时间", 170), ("id", "原编号", 180)):
         tree.heading(key, text=label, anchor="w"); tree.column(key, width=width, anchor="w")
     scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    tree.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
+    xscroll=ttk.Scrollbar(frame,orient="horizontal",command=tree.xview)
+    tree.configure(yscrollcommand=scroll.set,xscrollcommand=xscroll.set)
+    xscroll.pack(side="bottom",fill="x")
+    scroll.pack(side="right",fill="y")
+    tree.pack(fill="both",expand=True)
     status = ttk.Label(win, text="尚未选择备份。")
     status.pack(anchor="w", padx=12, pady=8)
     state = {"rows": []}
@@ -73,9 +78,12 @@ def open_restore(root, store, wake):
         else: messagebox.showinfo("恢复完成", f"实际新增 {added} 项。", parent=win)
 
     buttons = ttk.Frame(win)
-    buttons.pack(fill="x", padx=12, pady=(0, 12))
+    buttons.pack(side="bottom",before=frame,fill="x",padx=12,pady=(0,12))
+    status.pack_configure(side="bottom",before=frame)
     ttk.Button(buttons, text="选择备份…", command=choose).pack(side="left")
     restore_button = ttk.Button(buttons, text="确认导入", style="Primary.TButton", command=restore, state="disabled")
     restore_button.pack(side="left", padx=8)
     ttk.Button(buttons, text="关闭", command=win.destroy).pack(side="right")
+    win.bind("<Escape>",lambda _event:win.destroy())
     show_centered(win,root,(820,500))
+    return win

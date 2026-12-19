@@ -364,25 +364,16 @@ def build(parent, store):
     overview=History(overall)
     canvas = tk.Canvas(viewport, bg=BG, highlightthickness=0, width=810, height=430)
     scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
-    canvas.configure(yscrollcommand=scrollbar.set)
+    from .scroll_viewport import FrameViewport
     register_scroll_area(toolbar, canvas, enabled=lambda: modes.select() == str(viewport))
-    scrollbar.pack(side="right", fill="y")
-    canvas.pack(side="left", fill="both", expand=True)
+    viewport.rowconfigure(1,weight=1)
+    viewport.columnconfigure(0,weight=1)
+    canvas.grid(row=1,column=0,sticky="nsew")
     content = ttk.Frame(canvas)
-    content_id = canvas.create_window((0, 0), window=content, anchor="nw")
-
+    form_view=FrameViewport(canvas,content,scrollbar,row=1)
     def content_configured(_event=None):
-        canvas.configure(scrollregion=canvas.bbox("all"))
-
-    def canvas_configured(event):
-        canvas.itemconfigure(content_id, width=event.width)
-
-    content.bind("<Configure>", content_configured)
-    canvas.bind("<Configure>", canvas_configured)
-    def wheel(event):
-        if str(event.widget).startswith(str(canvas)) and not isinstance(event.widget,(ttk.Treeview,ttk.Combobox)):
-            canvas.yview_scroll(int(-event.delta/120)*2,"units")
-    page.bind_all("<MouseWheel>",wheel,add="+")
+        form_view.refresh()
+    form_view.bind_wheel(page.winfo_toplevel())
 
     cards = tk.Frame(summary, bg=BG)
     cards.pack(fill="x", padx=8, pady=(6, 8))
@@ -416,7 +407,7 @@ def build(parent, store):
         card_values.append(value)
 
     note = ttk.Label(viewport, textvariable=status, wraplength=940,foreground=MUTED)
-    note.pack(fill="x", padx=10, pady=(0, 6),before=scrollbar)
+    note.grid(row=0,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,6))
 
     window_box = ttk.Frame(content)
     window_box.pack(fill="x", padx=9, pady=(3,10))

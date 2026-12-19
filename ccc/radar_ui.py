@@ -439,24 +439,34 @@ class RadarPanel(ttk.Frame):
                 view.tag_bind(tag,"<Button-1>",lambda _,u=source:webbrowser.open(u))
             view.insert("end","\n")
         view.configure(state="disabled")
-        ttk.Button(win,text="关闭",command=win.destroy).pack(pady=(0,8))
+        ttk.Button(win,text="关闭",command=win.destroy).pack(side="bottom",before=box,pady=(0,8))
+        win.bind("<Escape>",lambda _event:win.destroy())
         show_centered(win,owner,(610,380))
+        return win
 
     def _help(self):
-        from .dialog_position import show_centered
+        from .dialog_position import show_centered, scroll_form, wrap_to
         win=tk.Toplevel(self)
         win.withdraw()
         owner=self.winfo_toplevel()
         win.transient(owner)
         win.title("关于重置雷达")
-        p=ttk.Frame(win,padding=14)
-        p.pack(fill="both",expand=True)
+        footer=ttk.Frame(win,padding=(14,0,14,12))
+        footer.pack(side="bottom",fill="x")
+        ttk.Button(footer,text="关闭",command=win.destroy).pack(side="right")
+        scroll,p,canvas=scroll_form(win)
+        scroll.pack(fill="both",expand=True)
         status=present(self.raw)["status"]
-        ttk.Label(p,text=HELP+"\n\n"+status,wraplength=390,justify="left").pack(anchor="w")
-        ttk.Label(p,text="概率来自 Reset Observatory，仅供参考；超过 6 小时不显示。",foreground="#a5b0b6",wraplength=390).pack(anchor="w",pady=5)
+        for caption,style in ((HELP+"\n\n"+status,{}),
+                              ("概率来自 Reset Observatory，仅供参考；超过 6 小时不显示。",{"foreground":"#a5b0b6"})):
+            entry=ttk.Label(p,text=caption,wraplength=420,justify="left",**style)
+            entry.pack(fill="x",pady=(0,8))
+            wrap_to(entry,canvas,padding=28)
         ttk.Button(p,text="打开 CodexRadar",command=lambda:webbrowser.open("https://codexradar.com/en/#quota-reset")).pack(anchor="w")
         ttk.Button(p,text="打开预测来源",command=lambda:webbrowser.open("https://codex.gussuriworks.com/en")).pack(anchor="w",pady=(4,0))
         if callable(self.notify_callback):
             ttk.Checkbutton(p,text="重置预告通知",variable=self.notify,
                             command=lambda:self.notify_callback(self.notify.get())).pack(anchor="w",pady=(6,0))
-        show_centered(win,owner,(480,285))
+        win.bind("<Escape>",lambda _event:win.destroy())
+        show_centered(win,owner,(500,350),scroll=(p,canvas))
+        return win

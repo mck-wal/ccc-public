@@ -56,13 +56,20 @@ class AppointmentUiTests(unittest.TestCase):
         self.root.update()
         dialog = self.open_dialog()
         self.assertGreater(dialog.winfo_rootx(), self.root.winfo_rootx())
-        self.assertGreater(dialog.winfo_rooty(), self.root.winfo_rooty())
-        for origin, size in (("winfo_rootx", "winfo_width"), ("winfo_rooty", "winfo_height")):
-            owner_center = getattr(self.root, origin)() + getattr(self.root, size)()/2
-            dialog_center = getattr(dialog, origin)() + getattr(dialog, size)()/2
-            self.assertAlmostEqual(dialog_center, owner_center, delta=3)
-        self.assertEqual(dialog.grab_current(), dialog)
         left, top, right, bottom = monitor_work_area(self.root)
+        # Taller forms center when possible; otherwise their top is clamped.
+        for origin,size,lo,hi in (("winfo_rootx","winfo_width",left,right),
+                                  ("winfo_rooty","winfo_height",top,bottom)):
+            span=getattr(dialog,size)()
+            owner_center=getattr(self.root,origin)()+getattr(self.root,size)()/2
+            dialog_center=getattr(dialog,origin)()+span/2
+            ideal=owner_center-span/2
+            if lo+32<=ideal<=hi-span-12:
+                self.assertAlmostEqual(dialog_center,owner_center,delta=3)
+            else:
+                self.assertLessEqual(abs(dialog_center-owner_center),
+                                     max(abs(lo+span/2-owner_center),abs(hi-span/2-owner_center))+3)
+        self.assertEqual(dialog.grab_current(),dialog)
         self.assertGreaterEqual(dialog.winfo_x(), left)
         self.assertGreaterEqual(dialog.winfo_y(), top)
         self.assertLessEqual(dialog.winfo_rootx()+dialog.winfo_width(), right)
@@ -116,7 +123,7 @@ class AppointmentUiTests(unittest.TestCase):
         self.assertIn("具体模型",err.call_args.args[1])
         self.assertEqual(self.db.jobs(),[])
 
-    def test_selects_native_model_and_effort_without_opening_advanced(self):
+    def test_selects_native_model_and_effort_with_advanced_collapsed(self):
         self.db.set(catalog={"gpt-first":["low","xhigh"],"gpt-second":["high"]},catalog_account="demo")
         dialog=self.open_dialog()
         model=self.chooser(dialog,"模型")
@@ -139,6 +146,40 @@ class AppointmentUiTests(unittest.TestCase):
         [job]=self.db.jobs()
         self.assertEqual((job["title"],job["model"],job["effort"],job["cwd"]),
                          ("","gpt-second","high",self.tmp.name))
+
+    def test_collapsed_dialog_has_no_empty_overscroll_after_expand_and_shrink(self):
+        dialog=self.open_dialog()
+        basic=widget_with_text(dialog,"任务内容")
+        switch=widget_with_text(dialog,"高级选项 ▾")
+        canvas=next(w for w in walk(dialog) if isinstance(w,tk.Canvas))
+        dialog.geometry("660x860")
+        self.root.update()
+        offset=basic.winfo_rooty()-canvas.winfo_rooty()
+        self.assertLess(offset,35)
+        self.assertEqual(canvas.yview(),(0.0,1.0))
+        self.assertFalse(canvas._ccc_frame_viewport.bar.winfo_ismapped())
+        canvas.yview_moveto(1)
+        for _ in range(12):
+            basic.event_generate("<MouseWheel>",delta=-120)
+        self.root.update()
+        self.assertEqual(basic.winfo_rooty()-canvas.winfo_rooty(),offset)
+        self.assertEqual(canvas.canvasy(0),0)
+        switch.invoke()
+        dialog.geometry("480x440")
+        self.root.update()
+        self.assertTrue(canvas._ccc_frame_viewport.bar.winfo_ismapped())
+        canvas.yview_moveto(1)
+        self.root.update()
+        self.assertGreater(canvas.canvasy(0),0)
+        view=canvas._ccc_frame_viewport
+        self.assertLessEqual(canvas.canvasy(0)+canvas.winfo_height(),view.body.winfo_reqheight()+2)
+        switch.invoke()
+        dialog.geometry("660x860")
+        self.root.update()
+        self.assertFalse(view.bar.winfo_ismapped())
+        self.assertEqual(canvas.yview(),(0.0,1.0))
+        self.assertEqual(canvas.canvasy(0),0)
+        self.assertFalse(widget_with_text(dialog,"工作目录").winfo_ismapped())
 
     def test_web_picker_uses_live_catalog_label_and_preserves_model_id(self):
         web_id="chatgpt-web/gpt-example"

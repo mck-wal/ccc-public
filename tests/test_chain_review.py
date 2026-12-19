@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from tests import test_engine as base
-from ccc.chain import enqueue
+from tests.test_chain import legacy_jobs
 
 
 class ChainReview(unittest.TestCase):
@@ -19,7 +19,7 @@ class ChainReview(unittest.TestCase):
         ]
 
     def test_review_requires_completion_and_approval(self):
-        parent, child = enqueue(self.db, self.steps(), review=True)
+        parent, child = legacy_jobs(self.db, self.steps(), review=True)
         self.assertFalse(self.db.approve_step(child, parent))
         self.db.change(parent, "wait", state="running")
         self.db.change(parent, "running", state="done")
@@ -31,7 +31,7 @@ class ChainReview(unittest.TestCase):
         self.assertFalse(self.db.approve_step(child, parent))
 
     def test_another_store_cannot_approve(self):
-        parent, child = enqueue(self.db, self.steps(), review=True)
+        parent, child = legacy_jobs(self.db, self.steps(), review=True)
         with tempfile.TemporaryDirectory() as directory:
             foreign = type(self.db)(os.path.join(directory, "other.sqlite3"))
             try:
@@ -40,7 +40,7 @@ class ChainReview(unittest.TestCase):
                 foreign.db.close()
 
     def test_review_defaults_to_false(self):
-        parent, child = enqueue(self.db, self.steps())
+        parent, child = legacy_jobs(self.db, self.steps())
         self.db.change(parent, "wait", state="running")
         self.db.change(parent, "running", state="done")
         child_job = next(j for j in self.db.jobs() if j["id"] == child)

@@ -2,7 +2,7 @@ from datetime import datetime
 from .clock_ui import format_dt, format_ts
 import tkinter as tk
 from tkinter import ttk
-from .dialog_position import show_centered
+from .dialog_position import show_centered, wrap_to
 
 
 def show(root, store, jid, summary, sent, pending, request_check,approve=None,*,thread_id=None):
@@ -37,7 +37,9 @@ def show(root, store, jid, summary, sent, pending, request_check,approve=None,*,
                     from tkinter import messagebox
                     messagebox.showinfo("无法打开会话","请在 Codex 内按详情里的会话编号查看。",parent=win)
             ttk.Button(actions,text="打开会话",command=open_thread).pack(side="left",padx=4)
-    ttk.Label(actions, text=pending or "以下为打开窗口时的记录",wraplength=470).pack(side="left", padx=12)
+    caption=ttk.Label(details,text=pending or "以下为打开窗口时的记录",wraplength=460,justify="left")
+    caption.pack(fill="x",before=body,pady=(0,6))
+    wrap_to(caption,details,padding=20)
     if callable(request_check):
         check = ttk.Button(actions, text="立即只读复核")
         def run_check():
@@ -59,9 +61,11 @@ def show(root, store, jid, summary, sent, pending, request_check,approve=None,*,
         tree.heading(col, text=title, anchor="w")
         tree.column(col, width=width, anchor="w")
     scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    tree.pack(side="left", fill="both", expand=True)
-    scroll.pack(side="right", fill="y")
+    hscroll=ttk.Scrollbar(table_frame,orient="horizontal",command=tree.xview)
+    tree.configure(yscrollcommand=scroll.set,xscrollcommand=hscroll.set)
+    hscroll.pack(side="bottom",fill="x")
+    scroll.pack(side="right",fill="y")
+    tree.pack(fill="both",expand=True)
     for event in store.timeline(jid)[:100]:
         stamp = format_ts(float(event["ts"]),"%Y-%m-%d %H:%M:%S")
         tree.insert("", "end", values=(stamp, event["state"], event["note"]))
@@ -74,5 +78,6 @@ def show(root, store, jid, summary, sent, pending, request_check,approve=None,*,
     sent_body.pack(fill="both", expand=True)
     ttk.Button(sent_actions, text="复制完整已发送正文", state="normal" if sent else "disabled",
                command=lambda: copy_text(sent_body)).pack(side="left")
+    win.bind("<Escape>",lambda _event:win.destroy())
     show_centered(win,root,(950,680))
     return win

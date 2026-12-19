@@ -11,7 +11,8 @@ def show(root, get_text):
     view.configure(yscrollcommand=bar.set)
     bar.pack(side="right", fill="y"); view.pack(side="left", fill="both", expand=True)
     status = tk.Label(win, text="", anchor="w"); status.pack(fill="x", padx=10)
-    buttons = tk.Frame(win); buttons.pack(fill="x", padx=10, pady=8)
+    buttons = tk.Frame(win); buttons.pack(side="bottom",before=frame,fill="x",padx=10,pady=8)
+    status.pack_configure(side="bottom",before=frame)
     state, timer = {"text": None}, {"id": None}
     def update():
         try: value = str(get_text())
@@ -44,6 +45,7 @@ def show(root, get_text):
     tk.Button(buttons, text="更新显示", command=update).pack(side="left", padx=6)
     tk.Button(buttons, text="关闭", command=close).pack(side="right")
     win.protocol("WM_DELETE_WINDOW", close)
+    win.bind("<Escape>",lambda _event:close())
     update(); timer["id"] = win.after(5000, refresh)
     show_centered(win,root,(760,480))
     return win

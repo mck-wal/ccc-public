@@ -6,7 +6,7 @@ from tkinter import messagebox, ttk
 
 from .rules_picker import filter_candidates, model_candidates, parse_session_paste, session_candidates
 from .thread_ids import parse
-from .dialog_position import show_centered
+from .dialog_position import show_centered, wrap_to
 
 
 class _RulePicker:
@@ -237,8 +237,10 @@ def open_rules(root, store, wake, row=None):
     top = ttk.Frame(window, padding=(12, 10, 12, 4))
     top.grid(row=0, column=0, sticky="ew")
     top.columnconfigure(0, weight=1)
-    ttk.Label(top, text="从当前账号的本地会话索引和已缓存模型中搜索；不读取对话正文。排除规则优先。",
-              wraplength=770).grid(row=0, column=0, sticky="w")
+    intro=ttk.Label(top,text="从当前账号的本地会话索引和已缓存模型中搜索；不读取对话正文。排除规则优先。",
+                    wraplength=770,justify="left")
+    intro.grid(row=0,column=0,sticky="ew")
+    wrap_to(intro,top,padding=26)
     only = tk.BooleanVar(window, bool(store.get("only_listed")))
     ttk.Checkbutton(top, text="只续作允许列表中的会话", variable=only).grid(row=1, column=0, sticky="w", pady=(6, 0))
 
@@ -258,6 +260,7 @@ def open_rules(root, store, wake, row=None):
     impact = tk.StringVar(window)
     preview = ttk.Label(window, textvariable=impact, padding=(12, 6), wraplength=780, justify="left")
     preview.grid(row=2, column=0, sticky="ew")
+    wrap_to(preview,window,padding=26)
 
     def preview_impact(*_):
         excluded = len(excluded_threads.selected) + len(excluded_models.selected)
