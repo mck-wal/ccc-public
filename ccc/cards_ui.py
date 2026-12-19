@@ -1245,7 +1245,9 @@ class _CardsPage:
                  font=(FONT, 8), anchor="e").pack(side="right")
         self.model_canvas = tk.Canvas(model_card, bg=CARD, width=1, height=188,
                                      highlightthickness=0, bd=0, cursor="hand2")
-        self.model_canvas.pack(fill="x", expand=True, padx=8, pady=(3, 8))
+        self.model_canvas.pack(fill="x", padx=8, pady=(3, 8))
+        self.model_footer = tk.Label(model_card, bg=CARD, fg=MUTED,
+                                     font=(FONT, 8), anchor="w")
         self.model_canvas.bind("<Configure>", lambda _event: self._draw_models())
         self.model_canvas.bind("<Button-1>", self._model_clicked)
         self.model_canvas.bind("<Button-3>", self._model_exact_clicked)
@@ -2120,43 +2122,53 @@ class _CardsPage:
             return
         canvas.delete("all")
         self.model_hitboxes = []
-        width = max(230, canvas.winfo_width())
-        height = max(150, canvas.winfo_height())
+        width = canvas.winfo_width()
         rows = self.model_data[:7]
+        font = tkfont.Font(root=canvas, font=(FONT, 8))
+        # Reserve space from actual font metrics, not from the previous canvas
+        # height, so DPI changes and a newly filtered ranking fit consistently.
+        top = 4
+        row_height = max(24, font.metrics("linespace") + 10)
+        height = 2 * top + row_height * max(1, len(rows))
+        if int(canvas.cget("height")) != height:
+            canvas.configure(height=height)
+        if len(self.model_data) > len(rows):
+            self.model_footer.configure(text=f"显示前 {len(rows)} 个模型")
+            if not self.model_footer.winfo_manager():
+                self.model_footer.pack(fill="x", padx=12, pady=(0, 8))
+        else:
+            self.model_footer.pack_forget()
+        if width <= 1:
+            return
         if not rows:
             canvas.create_text(width / 2, height / 2, text="暂无模型用量记录",
-                               fill=MUTED, font=(FONT, 9))
+                               fill=MUTED, font=(FONT, 8))
             return
 
-        top = 8
-        row_height = min(24, max(18, (height - 14) / max(1, len(rows))))
-        font = tkfont.Font(root=canvas, font=(FONT, 8))
         counts = [_format_count(row["total"]) for row in rows]
         bar_right = width - max(font.measure(count) for count in counts) - 16
         labels = _chart_model_labels(
-            [row["model"] for row in rows], font, min(230, bar_right - 48)
+            [row["model"] for row in rows], font, max(0, min(230, bar_right - 48))
         )
         bar_left = max(font.measure(label) for label in labels.values()) + 16
-        bar_width = bar_right - bar_left
+        bar_width = max(0, bar_right - bar_left)
         maximum = max((row["total"] for row in rows), default=1) or 1
         for index, row in enumerate(rows):
             y = top + index * row_height
             model = row["model"]
             canvas.create_text(4, y + row_height / 2, text=labels[model],
-                               fill=FG, font=(FONT, 8), anchor="w")
-            canvas.create_rectangle(bar_left, y + 4, bar_right, y + row_height - 4,
-                                    fill=TRACK, outline="")
-            filled = bar_width * row["total"] / maximum
-            color = GREEN if model == self.model_var.get() else MODEL_PALETTE[index % len(MODEL_PALETTE)]
-            canvas.create_rectangle(bar_left, y + 4, bar_left + filled,
-                                    y + row_height - 4, fill=color, outline="")
+                               fill=FG, font=(FONT, 8), anchor="w", tags=("rank-model",))
+            if bar_width:
+                canvas.create_rectangle(bar_left, y + 4, bar_right, y + row_height - 4,
+                                        fill=TRACK, outline="")
+                filled = bar_width * row["total"] / maximum
+                color = GREEN if model == self.model_var.get() else MODEL_PALETTE[index % len(MODEL_PALETTE)]
+                canvas.create_rectangle(bar_left, y + 4, bar_left + filled,
+                                        y + row_height - 4, fill=color, outline="")
             canvas.create_text(width - 4, y + row_height / 2,
-                               text=counts[index],
-                               fill=MUTED, font=(FONT, 8), anchor="e")
+                               text=counts[index], fill=MUTED, font=(FONT, 8),
+                               anchor="e", tags=("rank-count",))
             self.model_hitboxes.append((y, y + row_height, model))
-        if len(self.model_data) > len(rows):
-            canvas.create_text(4, height - 2, text=f"显示前 {len(rows)} 个模型",
-                               fill=MUTED, font=(FONT, 8), anchor="sw")
 
     def _daily_clicked(self, event):
         x = self.daily_canvas.canvasx(event.x)

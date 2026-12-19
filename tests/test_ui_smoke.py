@@ -26,7 +26,7 @@ class UiSmokeTests(unittest.TestCase):
         self.root.report_callback_exception=lambda *exc:self.errors.append(exc)
         def cleanup():
             for callback in self.root.tk.call("after","info"):
-                self.root.after_cancel(callback)
+                self.root.tk.call("after", "cancel", callback)
             self.root.destroy()
         self.addCleanup(cleanup)
 
@@ -143,6 +143,55 @@ class UiSmokeTests(unittest.TestCase):
         self.root.update()
         self.assertAlmostEqual(table.yview()[0],before,places=2)
         self.assertEqual(table.selection(),(row,))
+
+    def test_model_ranking_footer_is_separate_and_rows_fit_at_each_scale(self):
+        from ccc.cards_ui import _CardsPage
+        from types import SimpleNamespace
+        original_scale = self.root.tk.call("tk", "scaling")
+        page = _CardsPage(self.root, self.store)
+        self.root.update()
+        models = [
+            {"model": f"chatgpt-web/gpt-long-model-name-{i}-instant", "total": 650_000_000 // (i+1)}
+            for i in range(9)
+        ]
+        try:
+            for scale, size in [(1.0, "780x570"), (1.333, "1460x974"), (2.0, "890x650"), (2.667, "1020x720")]:
+                self.root.tk.call("tk", "scaling", scale)
+                self.root.geometry(size)
+                for count in (0, 3, 7, 9, 2, 9):
+                    with self.subTest(scale=scale, count=count):
+                        page.model_data = models[:count]
+                        page._draw_models()
+                        self.root.update()
+                        chart = page.model_canvas
+                        footer = page.model_footer
+                        rows = chart.find_withtag("rank-model")
+                        values = chart.find_withtag("rank-count")
+                        self.assertEqual(len(rows), min(count, 7))
+                        self.assertEqual(len(values), len(rows))
+                        self.assertEqual(bool(footer.winfo_ismapped()), count > 7)
+                        if count > 7:
+                            self.assertGreaterEqual(footer.winfo_y(), chart.winfo_y()+chart.winfo_height()+4)
+                        previous_bottom = 0
+                        for left, right, hit in zip(rows, values, page.model_hitboxes, strict=True):
+                            label, value = chart.bbox(left), chart.bbox(right)
+                            self.assertGreaterEqual(label[1], previous_bottom + 2)
+                            self.assertGreaterEqual(label[0], 0)
+                            self.assertLess(label[2], value[0])
+                            self.assertLessEqual(value[2], chart.winfo_width())
+                            self.assertLessEqual(max(label[3], value[3]), chart.winfo_height()-2)
+                            self.assertLessEqual(hit[0], label[1])
+                            self.assertGreaterEqual(hit[1], label[3])
+                            previous_bottom = label[3]
+                        if rows:
+                            y = int(sum(page.model_hitboxes[-1][:2]) / 2)
+                            self.assertEqual(page._model_clicked(SimpleNamespace(y=y)), "break")
+                            self.assertEqual(page.model_var.get(), models[min(count, 7)-1]["model"])
+                            self.assertIsNone(page._model_clicked(SimpleNamespace(y=chart.winfo_height())))
+                            page.model_var.set("全部模型")
+        finally:
+            self.root.tk.call("tk", "scaling", original_scale)
+        self.assertEqual(self.errors, [])
 
     def test_daily_chart_distinguishes_an_unobserved_date_from_reported_zero(self):
         from ccc.cards_ui import _CardsPage
