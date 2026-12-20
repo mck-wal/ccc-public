@@ -240,7 +240,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     for col in (0,1):
         controls.columnconfigure(col,weight=1,uniform="options")
     toggles["network"]=network
-    labels=(("timer","空闲时自动开启五小时窗口"),("queue","自动执行已预约的新对话"),
+    labels=(("timer","空闲时自动开启五小时窗口"),("queue","自动执行已预约的对话"),
             ("recovery","额度恢复后继续原会话"),("network","网络或服务中断后重试原会话"),
             ("wrap_enabled","五小时剩余 5% 时提醒收尾"))
     switches={}
@@ -352,7 +352,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         models=native_models | web_models
         if row and not copy:
             recommendation=recommended_effort=""
-        content_label=("本会话续接词 · 留空使用全局模板" if resume else "任务内容")
+        content_label=("预约发给原会话的正文" if row and row.get("followup_due") else "本会话续接词 · 留空使用全局模板" if resume else "任务内容")
         label(body,content_label,11,INK,True).pack(fill="x",pady=(0,7))
         content=tk.Text(body,font=(FONT,10),width=46,height=5,wrap="word",relief="solid",borderwidth=1,padx=9,pady=7,undo=True)
         content.pack(fill="both",expand=True,pady=(0,9))
@@ -803,6 +803,22 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         open_rules(root,store,wake,row)
     restore_button=button(bar,"选择要恢复的会话",rules)
     toolbar_controls.append((restore_button,(0,0),False))
+    def book_original():
+        from .original_appointment_ui import show
+        def saved(job_id):
+            search_var.set("")
+            status_var.set("\u5168\u90e8")
+            folder_var.set("\u5168\u90e8\u5206\u7ec4")
+            tabs.select(tasks)
+            refresh_tasks()
+            iid=str(job_id)
+            if tree.exists(iid):
+                tree.selection_set(iid)
+                tree.focus(iid)
+                tree.see(iid)
+            wake()
+        show(root,store,saved)
+    toolbar_controls.append((button(bar,"\u9884\u7ea6\u5df2\u6709\u4f1a\u8bdd",book_original),(5,0),False))
     _responsive_toolbar(bar,toolbar_controls)
     footer=box(tasks)
     footer.pack(side="bottom",fill="x",pady=(7,0))
@@ -1037,9 +1053,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                     note="已排除自动续作"
                 elif j["network"] and not store.get("network"):
                     note="网络重试已关闭"
-                elif store.get("paused") or not store.get("recovery" if j["kind"]=="resume" else "queue"):
+                elif store.get("paused") or not store.get("recovery" if j["kind"]=="resume" and not j.get("followup_due") else "queue"):
                     note=("已暂停全部调度" if store.get("paused") else
-                          "请在概览开启「额度恢复后继续原会话」" if j["kind"]=="resume" else "请在概览开启「自动执行已预约的新对话」")
+                          "请在概览开启「额度恢复后继续原会话」" if j["kind"]=="resume" and not j.get("followup_due") else "请在概览开启「自动执行已预约的对话」")
                 elif reason:=store.hold_reason(j,by_id):
                     note=reason
                 elif j["due"]>time():

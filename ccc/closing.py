@@ -44,9 +44,11 @@ def check(engine, q):
     if not engine.owner:
         return
     connection_for=getattr(engine,"client_for",None)
+    job_connection=getattr(engine,"client_for_job",None)
     jobs=[j for j in s.jobs() if j["state"]=="running" and j["account"]==q["account"]]
     for job in jobs:
-        rpc=connection_for(job["kind"]) if callable(connection_for) else engine.client
+        rpc=(job_connection(job) if callable(job_connection) else
+             connection_for(job["kind"]) if callable(connection_for) else engine.client)
         if not rpc:
             continue
         tid,turn=job["thread_id"],job["turn_id"]

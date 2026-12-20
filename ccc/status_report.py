@@ -83,7 +83,7 @@ def render(store,now=None):
         if paused and end:
             rows.append("计划恢复调度    "+_stamp(end))
         rows.extend([
-            "自动执行已预约的新对话    "+("已开启" if get("queue") else "未开启"),
+            "自动执行已预约的对话    "+("已开启" if get("queue") else "未开启"),
              "额度恢复后继续原会话    "+("已开启" if recovery else "未开启"),
             "续作范围    "+(f"仅允许列表内 {len(get('allow_threads'))} 个会话" if get("only_listed") else "符合条件的本机原生会话"),
             f"续作排除    {len(get('skip_threads'))} 个会话，{len(get('skip_models'))} 个模型",

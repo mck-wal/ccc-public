@@ -169,6 +169,27 @@ def dispatch_available(reply, pool, owner):
                 and snap["five"] is not None and snap["week"] is not None)
 
 
+def read_for_dispatch(rpc, pool, expected_owner):
+    """One official read for a job already selected by the scheduler.
+
+    This does not classify an idle/moving window, publish a quota sample,
+    or replace the independent gate immediately before writing the turn.
+    """
+    pool=_text(pool)
+    expected_owner=_text(expected_owner)
+    if not pool or not expected_owner:
+        raise PermissionError("Job account or quota pool has not been verified")
+    reply=rpc.call(_RATE_LIMITS_READ, {"excludeResetCreditDetails": True})
+    if not isinstance(reply,dict) or _text(reply.get("accountId"))!=expected_owner:
+        raise PermissionError("Job account changed while verifying quota")
+    snap=_snapshot(reply,pool)
+    account=hashlib.sha256(expected_owner.encode("utf-8")).hexdigest()[:16]
+    if _blocked(snap):
+        return _result(account,pool,snap,"blocked")
+    return _result(account,pool,snap,
+                   "ready" if dispatch_available(reply,pool,expected_owner) else "unknown")
+
+
 def _retry_at(snapshot):
     """Return a proven unblock time, or None when any blocking cause has no known reset."""
     full = _full_windows(snapshot)

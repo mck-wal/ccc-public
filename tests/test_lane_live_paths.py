@@ -1,5 +1,6 @@
 """Additional checks with an Rpc subclass to exercise production worker branches."""
 import unittest,time
+from hashlib import sha256
 from threading import Event, Thread
 from types import SimpleNamespace
 from contextlib import contextmanager
@@ -28,12 +29,15 @@ class LivePaths(unittest.TestCase):
     def prepare(self):
         self.r.Rpc=Local
         self.e.owner="owner"
+        account=sha256(b"owner").hexdigest()[:16]
+        self.r.acct=account
+        self.db.set(account=account)
         self.e._async_jobs=True
         self.e._async_receipts=True
         self.e.next_sections=self.clock+200
-        self.e.sections_owner="a"
+        self.e.sections_owner=account
         self.e.next_catalog=self.clock+200
-        self.e.snap=dict(account="a",pool="codex",state="active")
+        self.e.snap=dict(account=account,pool="codex",state="active")
         self.e.next_read=self.clock+30
         return Local(isolated=True)
     @unittest.skipUnless(__import__("os").name=="nt","Windows package layout")

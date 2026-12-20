@@ -56,6 +56,8 @@ def task_badge(row):
 
 
 def task_kind(row):
+    if row.get("followup_due"):
+        return "原会话预约"
     return {"daily":"每天","weekdays":"工作日","weekly":"每周"}.get(
         row["pattern"],("网络重试" if row["network"] else "额度恢复") if row["kind"]=="resume" else "预约")
 

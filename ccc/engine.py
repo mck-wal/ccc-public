@@ -16,6 +16,42 @@ from .sessions import LoadInterrupted, ResumeQueueUnavailable
 
 ACTIVE_WRITER_RETRY_DELAYS=(5,10,20,40,80)
 ACTIVE_WRITER_RETRY_INTERVAL=180
+MAX_RESUMES_IN_FLIGHT=3
+
+
+def _job_lane(job):
+    # A resume must keep its own event stream even after returning a turn ID.
+    return f"resume:{job['id']}" if job["kind"]=="resume" else "new"
+
+
+def _new_lane():
+    return dict(opened=ExitStack(),client=None,check_at=0,missing_turn=None,
+                missing_count=0,monitor_failures=0,reconnect_at=0,retry_turn=None)
+
+
+def _admission(jobs):
+    """Account-wide backpressure plus target-local at-most-once protection."""
+    sending=set()
+    active={"resume":0,"new":0}
+    claimed=set()
+    for j in jobs:
+        kind=j["kind"]
+        if j["state"]=="sending":
+            sending.add(kind)
+        pending=j.get("submission")=="unknown"
+        if j["state"] in ("sending","running") or pending:
+            if j["thread_id"]:
+                claimed.add(j["thread_id"])
+            # Preserve appointment behavior; ambiguous resumes may already be
+            # generating. Do not turn multiple missing receipts into a burst.
+            if kind=="resume" or not pending or j["state"] in ("sending","running"):
+                active[kind]+=1
+    blocked=set(sending)
+    if active["resume"]>=MAX_RESUMES_IN_FLIGHT:
+        blocked.add("resume")
+    if active["new"]:
+        blocked.add("new")
+    return blocked,claimed
 
 class _LaneField:
     """Route a connection or per-turn tracking value to the selected job lane."""
@@ -95,6 +131,10 @@ class Engine:
 
     @contextmanager
     def use_lane(self, kind):
+        if kind not in self._lanes:
+            with self.s.lock:
+                if kind not in self._lanes:
+                    self._lanes[kind]=_new_lane()
         previous=self._lane
         self._lane=kind
         try:
@@ -115,14 +155,11 @@ class Engine:
         self.snap={}
         self._lane_local=threading.local()
         self._job_workers={}
+        self._submitting=set()
         self._maintenance_threads={}
         self._turn_monitors={}
         self._async_jobs=False
-        self._lanes={
-            kind: dict(opened=ExitStack(),client=None,check_at=0,missing_turn=None,
-                       missing_count=0,monitor_failures=0,reconnect_at=0,retry_turn=None)
-            for kind in ("resume","new")
-        }
+        self._lanes={"new":_new_lane()}
         self._opening_work=None
         self._opening_thread=None
         self._receipt_threads={}
@@ -360,10 +397,10 @@ class Engine:
                    catalog_account=self.s.get("account"),
                    catalog_at=int(self.now()))
     def allowed(self,j,rows=None):
-        return (self.enabled(j["kind"]) and not self.s.excluded(j) and
+        return (self.enabled("new" if j.get("followup_due") else j["kind"]) and not self.s.excluded(j) and
                 (not j.get("network") or self.s.get("network")) and not self.s.hold_reason(j,rows))
     def eligible(self,j,rows=None):
-        return (j["state"]=="wait" and j.get("submission")!="unknown" and not expired(j,self.now()) and j["due"]<=self.now() and self.allowed(j,rows)
+        return (j["state"]=="wait" and j.get("submission")!="unknown" and not expired(j,self.now()) and max(j["due"],j.get("followup_due",0))<=self.now() and self.allowed(j,rows)
                 and j["account"]==self.s.get("account"))
     def schedule(self,probe):
         if not self.stop.is_set():
@@ -482,16 +519,14 @@ class Engine:
             return
         jobs=self.s.jobs()
         index={j["id"]:j for j in jobs}
-        busy={j["kind"] for j in jobs if j["state"] in ("running","sending")}
-        target_claims={}
-        for j in jobs:
-            if j["thread_id"] and (j["state"] in ("running","sending") or j.get("submission")=="unknown"):
-                target_claims.setdefault(j["thread_id"],set()).add(j["id"])
+        busy,claimed=_admission(jobs)
+        with self.s.lock:
+            busy.update(self._submitting)
         candidates={}
         for job in jobs:
             kind=job["kind"]
-            if (kind in busy or kind in self._job_workers or not self.eligible(job,index)
-                    or target_claims.get(job["thread_id"],set())-{job["id"]}):
+            if (kind in busy or _job_lane(job) in self._job_workers or job["thread_id"] in claimed
+                    or not self.eligible(job,index)):
                 continue
             order=(job["priority"],bool(job.get("writer_retries")),job["pos"])
             if kind not in candidates or order<candidates[kind][0]:
@@ -508,7 +543,7 @@ class Engine:
                     break
                 if bool(job.get("writer_retries"))==retries:
                     if self._async_jobs:
-                        self._start_job_worker(job["kind"],self._dispatch,job,self.owner)
+                        self._start_submission(job,self.owner)
                     else:
                         self.dispatch(job)
                     self.next_read=min(self.next_read,self.now()+15)
@@ -517,6 +552,28 @@ class Engine:
         run_jobs(False)
         self._maybe_open(probe,self.snap or q)
         run_jobs(True)
+
+    def _start_submission(self,job,owner):
+        kind=job["kind"]
+        with self.s.lock:
+            if kind in self._submitting:
+                return False
+            self._submitting.add(kind)
+            try:
+                if self._start_job_worker(_job_lane(job),self._submit_one,job,owner):
+                    return True
+            except BaseException:
+                self._submitting.discard(kind)
+                raise
+            self._submitting.discard(kind)
+            return False
+
+    def _submit_one(self,job,owner):
+        try:
+            self._dispatch(job,owner)
+        finally:
+            with self.s.lock:
+                self._submitting.discard(job["kind"])
 
     def _start_job_worker(self,kind,work,*args):
         with self.s.lock:
@@ -766,6 +823,41 @@ class Engine:
         if self.client is None:
             self.client=self.opened.enter_context(self.connection())
         return self.client
+    def _retire_idle_lane(self,kind):
+        # Check the *current* durable claim and detach the exact old stack
+        # under the same lock as worker startup. The turn may still be alive
+        # if an acknowledgement was lost: closing a healthy owning app-server
+        # can interrupt the generation we are trying to verify.
+        with self.s.lock:
+            lane=self._lanes.get(kind)
+            if lane is None or kind in self._job_workers:
+                return
+            rpc=lane["client"]
+            if not rpc and kind=="new":
+                return
+            failed=bool(getattr(rpc,"_failure",None))
+            rows=[j for j in self.s.jobs() if _job_lane(j)==kind]
+            if any(j["state"] in ("sending","running") or
+                   (kind!="new" and rpc is not None and not failed and
+                    j["state"]=="check" and j["submission"]=="unknown") for j in rows):
+                return
+            fresh=getattr(rpc,"_ccc_appointment_threads",{})
+            waiting={j["thread_id"] for j in rows if j["state"] in ("wait","pause")
+                     and j["account"]==self.s.get("account")}
+            for obsolete in set(fresh)-waiting:
+                fresh.pop(obsolete,None)
+            if fresh and not failed:
+                return
+            if kind=="new":
+                self._lanes[kind]=_new_lane()
+            else:
+                self._lanes.pop(kind)
+        # Process exit may take seconds. A new owner must not wait for or
+        # inherit the retired process, and shutdown still joins its cleanup.
+        close=lane["opened"].close
+        if not (self._async_jobs and self._start_maintenance("通道回收 "+kind,close)):
+            close()
+
     def _release_lane(self):
         self.client=None
         self.opened.close()
@@ -779,7 +871,7 @@ class Engine:
             for worker in workers:
                 if worker is not threading.current_thread():
                     worker.join()
-        for kind in self._lanes:
+        for kind in tuple(self._lanes):
             if kind not in self._job_workers:
                 with self.use_lane(kind):
                     self._release_lane()
@@ -788,9 +880,11 @@ class Engine:
             self.s.mark_opening_uncertain(at,preserve_status=True)
             self._close_opening()
     def client_for(self,kind):
-        return self._lanes[kind]["client"]
+        return self._lanes.get(kind,{}).get("client")
+    def client_for_job(self,j):
+        return self.client_for(_job_lane(j))
     def dispatch(self,j):
-        with self.use_lane(j["kind"]):
+        with self.use_lane(_job_lane(j)):
             return self._dispatch(j)
     def _dispatch(self,j,expected_owner=None):
         s=self.s
@@ -798,14 +892,12 @@ class Engine:
         dispatch_owner=expected_owner or self.owner
         text=j["prompt"].strip() or s.get("template").strip() or DEFAULT
         with s.lock:
-            fresh=next((r for r in s.jobs() if r["id"]==jid),None)
+            rows=s.jobs()
+            fresh=next((r for r in rows if r["id"]==jid),None)
             if fresh!=j or not self.eligible(j) or self.stop.is_set():
                 return
-            if any(r["id"]!=jid and (
-                    r["kind"]==j["kind"] and r["state"] in ("sending","running")
-                    or j["thread_id"] and r["thread_id"]==j["thread_id"]
-                    and (r["state"] in ("sending","running") or r.get("submission")=="unknown"))
-                    for r in s.jobs()):
+            busy,claimed=_admission(rows)
+            if j["kind"] in busy or j["thread_id"] in claimed:
                 return
             if not s.change(jid,"wait",state="sending",note="准备提交"):
                 return
@@ -861,7 +953,8 @@ class Engine:
             if tid and not new_appointment:
                 original=self.sessions.inspect_thread(rpc,tid)
                 if j["kind"]=="resume":
-                    if original["turn_id"]!=j["turn_id"] or original["status"]!=("network" if j["network"] else "quota"):
+                    expected="completed" if j.get("followup_due") else "network" if j["network"] else "quota"
+                    if original["turn_id"]!=j["turn_id"] or original["status"]!=expected:
                         if original["status"]=="unknown":
                             raise ValueError("无法核实当前状态")
                         if not self.external_resume(rpc,dict(j,state="sending"),original):
@@ -873,7 +966,8 @@ class Engine:
                 owner=dispatch_owner
                 if not owner:
                     raise SubmissionPaused
-                q=self._opening_quota(rpc,owner,s.get("pool"))
+                from .quota import read_for_dispatch
+                q=read_for_dispatch(rpc,s.get("pool"),owner)
                 if q.get("account")!=j["account"] or q.get("pool")!=s.get("pool"):
                     raise PermissionError("提交前 Codex 账户或额度池已变更")
             else:
@@ -881,7 +975,7 @@ class Engine:
                 dispatch_owner=self.owner
             if expired(j,self.now()):
                 raise DeadlineReached
-            if self.stop.is_set() or not self.allowed(j) or q["state"] not in ("idle","active"):
+            if self.stop.is_set() or not self.allowed(j) or q["state"] not in ("idle","active","ready"):
                 s.change(jid,"sending",state="wait",due=self.now()+60,note="等待可执行条件")
                 return
             if wanted_section:
@@ -978,7 +1072,7 @@ class Engine:
                             raise
                         except Exception as exc:
                             raise native_sections.SectionUnavailable("提交前无法复核 Codex 分区") from exc
-                if isinstance(rpc,Rpc):
+                if isinstance(rpc,Rpc) or j.get("followup_due"):
                     from .quota import dispatch_available
                     live=rpc.call("account/rateLimits/read",{"excludeResetCreditDetails":True})
                     if not dispatch_owner or not isinstance(live,dict) or live.get("accountId")!=dispatch_owner:
@@ -989,6 +1083,7 @@ class Engine:
                     if expired(j,self.now()):
                         raise DeadlineReached
                     if (self.stop.is_set() or not self.allowed(dispatch_job)
+                            or j.get("followup_due") and (self.now()<j["followup_due"] or s.get("pool")!="codex")
                             or new_appointment and j["account"]!=s.get("account")):
                         raise SubmissionPaused
                     if native_defaults:
@@ -1005,13 +1100,14 @@ class Engine:
                     rpc.saved_permissions=saved_permissions
                 rpc.network_turn=j["turn_id"] if j["network"] else None
                 try:
-                    ref=self.sessions.resume(rpc,tid,j["turn_id"],text,*opts)
+                    send=self.sessions.send_followup if j.get("followup_due") else self.sessions.resume
+                    ref=send(rpc,tid,j["turn_id"],text,*opts)
                 except ActiveWriterError as busy:
                     capable=getattr(rpc,"supports_owner_queue",None)
                     enqueue=getattr(self.sessions,"enqueue_resume",None)
                     # This is strictly for an exact server-side writer refusal
                     # before sending a quota-resume, not a transport timeout.
-                    if (phase!="resuming" or j["network"]
+                    if (phase!="resuming" or j["network"] or j.get("followup_due")
                             or not callable(capable) or not capable() or not callable(enqueue)):
                         raise
                     native_queue_attempt=True
@@ -1147,6 +1243,8 @@ class Engine:
             self.pending_usage[turn]=(j,self.now(),0)
         if turn!=j["turn_id"]:
             state,note="stop","原会话已产生其他轮次"
+        elif j.get("followup_due") and status in ("network","quota"):
+            state,note="stop","预约已发送一次；新轮次中断，预约正文不会重发"
         elif status=="network" and self.s.get("network"):
             count=j["attempts"]+1
             pause,delay=decision(count,self.s.get("retry_limit"),True)
@@ -1253,7 +1351,9 @@ class Engine:
                     if (self.stop.is_set() or self.owner!=owner or q["pool"]!=self.s.get("pool")
                             or not self.s.restore_tracking(job)):
                         continue
-                    self._lanes[job["kind"]]["check_at"]=0
+                    lane=self._lanes.get(_job_lane(job))
+                    if lane is not None:
+                        lane["check_at"]=0
                 self.wake()
             except (ValueError,OSError,RuntimeError):
                 continue
@@ -1353,7 +1453,9 @@ class Engine:
             note=("原会话先出现其他轮次；已核对随后出现的 CCC 回执，未重发" if interleaved
                   else "已找回提交回执，未重发")
             self.s.log(f"#{record['job']} "+note)
-            self._lanes[record["kind"]]["check_at"]=0
+            lane=self._lanes.get(_job_lane({"id":record["job"],"kind":record["kind"]}))
+            if lane is not None:
+                lane["check_at"]=0
             return True
         return False
 
@@ -1465,7 +1567,7 @@ class Engine:
             else:
                 self._scan_due(self.owner,self.s.get("account"),now)
         jobs=self.s.jobs()
-        running={j["kind"]:j for j in jobs if j["state"]=="running"}
+        running=[j for j in jobs if j["state"]=="running"]
         self.active=bool(running)
         if self._opening_thread is None:
             self._poll_opening()
@@ -1474,21 +1576,27 @@ class Engine:
                 return min(15,max(.25,self.next_read-now))
             with self.connection(isolated=True) as rpc:
                 self.probe(rpc)
-        if any(j["account"]!=self.s.get("account") for j in running.values()):
+        if any(j["account"]!=self.s.get("account") for j in running):
             raise PermissionError("任务账户不符")
         if self._async_receipts:
             self._begin_receipt_checks(now,running)
-        elif self.recover_receipt(now,exclude_kinds=running):
+        elif self.recover_receipt(now):
             jobs=self.s.jobs()
         tracked=False
         active_turns={(j["id"],j["turn_id"]) for j in jobs if j["state"]=="running"}
         for key in set(self._turn_monitors)-active_turns:
             self._turn_monitors.pop(key,None)
-        for kind in ("resume","new"):
+        live={}
+        for j in jobs:
+            if j["state"]=="running":
+                live.setdefault(_job_lane(j),[]).append(j)
+        with self.s.lock:
+            lanes=tuple(dict.fromkeys((*live,*self._lanes)))
+        for kind in lanes:
             if kind in self._job_workers:
                 continue
             with self.use_lane(kind):
-                current=[j for j in jobs if j["kind"]==kind and j["state"]=="running"]
+                current=live.get(kind)
                 if current:
                     if self._async_jobs:
                         if now>=self._lanes[kind].get("poll_at",0):
@@ -1497,25 +1605,22 @@ class Engine:
                     else:
                         tracked=True
                         self._watch_lane(current)
-                elif self.client:
-                    fresh=getattr(self.client,"_ccc_appointment_threads",{})
-                    waiting={j["thread_id"] for j in jobs if j["kind"]==kind
-                             and j["state"] in ("wait","pause") and j["account"]==self.s.get("account")}
-                    for obsolete in set(fresh)-waiting:
-                        fresh.pop(obsolete,None)
-                    if not fresh or getattr(self.client,"_failure",None):
-                        self._release_lane()
+                else:
+                    self._retire_idle_lane(kind)
         if tracked:
             jobs=self.s.jobs()
-        running={j["kind"] for j in jobs if j["state"] in ("running","sending")}
-        self.active=bool(running)
+        self.active=any(j["state"] in ("running","sending") for j in jobs)
         if self.refresh.is_set():
             self.refresh.clear()
             self.next_catalog=0
             self.next_sections=0
             self.next_read=0
         index={j["id"]:j for j in jobs}
-        due=any(j["kind"] not in running and self.eligible(j,index) for j in jobs)
+        busy,claimed=_admission(jobs)
+        with self.s.lock:
+            busy.update(self._submitting)
+        due=any(j["kind"] not in busy and j["thread_id"] not in claimed
+                and _job_lane(j) not in self._job_workers and self.eligible(j,index) for j in jobs)
         if now>=self.next_read or (due and not self.retry and self.snap.get("state") in ("active","idle")):
             with self.connection(isolated=True) as rpc:
                 self.schedule(rpc)
@@ -1550,7 +1655,7 @@ class Engine:
                     self.snap={}
                     self.s.report_status(quota_unavailable=True)
                     self._probe_notice(exc)
-                    for kind in self._lanes:
+                    for kind in tuple(self._lanes):
                         if kind in self._job_workers:
                             continue
                         with self.use_lane(kind):

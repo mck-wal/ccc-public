@@ -240,6 +240,24 @@ def _start_turn(rpc, thread_id: str, prompt: str, model: str, effort: str, cwd: 
 
 def resume(rpc, thread_id, expected_turn_id, prompt, model, effort, cwd) -> dict:
     """Resume a quota-interrupted latest turn while retaining its saved permission state."""
+    expected="network" if getattr(rpc,"network_turn",None)==expected_turn_id else "quota"
+    return _send_original(rpc,thread_id,expected_turn_id,prompt,model,effort,cwd,expected)
+
+
+def _require_empty_owner_queue(rpc, thread_id):
+    pending = _call(rpc,"thread/queue/list",{"threadId":thread_id,"limit":1})
+    if pending.get("data")!=[] or pending.get("nextCursor") is not None:
+        raise ValueError("原会话已有排队消息或无法确认，预约正文未发送")
+
+
+def send_followup(rpc, thread_id, expected_turn_id, prompt, model, effort, cwd):
+    """One explicit appointment for an exact completed original; never an automatic resume."""
+    if not callable(getattr(rpc,"before_turn",None)):
+        raise ValueError("原会话预约需要可持久化回执")
+    return _send_original(rpc,thread_id,expected_turn_id,prompt,model,effort,cwd,"completed")
+
+
+def _send_original(rpc, thread_id, expected_turn_id, prompt, model, effort, cwd, expected):
     thread_id = _text(thread_id, "thread_id")
     expected_turn_id = _text(expected_turn_id, "expected_turn_id")
     prompt = _text(prompt, "prompt")
@@ -250,9 +268,10 @@ def resume(rpc, thread_id, expected_turn_id, prompt, model, effort, cwd) -> dict
     before = inspect_thread(rpc, thread_id)
     if before["turn_id"] != expected_turn_id:
         raise ValueError("latest turn id changed. Refusing to resume a different turn")
-    expected="network" if getattr(rpc,"network_turn",None)==expected_turn_id else "quota"
     if before["status"] != expected:
-        raise ValueError("latest turn is not a confirmed quota interruption")
+        raise ValueError("latest turn is not completed" if expected=="completed" else "latest turn is not a confirmed quota interruption")
+    if expected=="completed":
+        _require_empty_owner_queue(rpc,thread_id)
     _assert_thread_config(before, model, effort, cwd)
 
     # Reapply only the exact managed write roots proven by Watch. Approval and
@@ -268,6 +287,8 @@ def resume(rpc, thread_id, expected_turn_id, prompt, model, effort, cwd) -> dict
     verify(*saved_permissions, resumed)
     _assert_resumed_config(resumed, model, effort, cwd)
 
+    if expected=="completed":
+        _require_empty_owner_queue(rpc,thread_id)
     after = inspect_thread(rpc, thread_id)
     if after["turn_id"] != expected_turn_id or after["status"] != expected:
         raise ValueError("thread changed while loading. Refusing to resume a stale turn")

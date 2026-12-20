@@ -86,6 +86,8 @@ class Store:
                 for field,spec in [('network','integer not null default 0'),('priority','integer not null default 1'),('folder',"text not null default ''"),('writer_retries','integer not null default 0')]:
                     if field not in columns:
                         self.db.execute(f"alter table jobs add column {field} {spec}")
+            if 'followup_due' not in columns:
+                self.db.execute("alter table jobs add column followup_due integer not null default 0")
             if 'submission' not in columns:
                 self.db.execute("alter table jobs add column submission TEXT NOT NULL DEFAULT 'legacy'")
             if 'permission_fingerprint' not in columns:
@@ -561,7 +563,7 @@ class Store:
         if remaining and not pattern:
             raise ValueError("请先选择每天、工作日或每周")
     def add(self,title,prompt,cwd,model,effort,*,thread_id="",turn_id="",due=0,account=None,network=False,priority=1,group="",parent_id=0,pattern="",quota_hint=None,deadline=0,remaining=0,
-            permission_fingerprint=None,section_id="",reset_trigger=None):
+            permission_fingerprint=None,section_id="",reset_trigger=None,_followup=False):
         from .native_sections import valid_id
         if section_id!="" and (thread_id or not valid_id(section_id)):
             raise ValueError("新预约的 Codex 分区无效")
@@ -569,6 +571,10 @@ class Store:
                 not isinstance(permission_fingerprint,str) or len(permission_fingerprint)!=64 or
                 any(c not in "0123456789abcdef" for c in permission_fingerprint)):
             raise ValueError("原会话权限指纹无效")
+        if _followup and (not thread_id or not account or not permission_fingerprint or
+                          not prompt.strip() or type(due) is not int or not 0<due<4102444800
+                          or network or quota_hint or parent_id or pattern or reset_trigger):
+            raise ValueError("原会话预约需要绑定账户、完成轮次、权限、具体时间和正文")
         self.validate_reset_trigger(reset_trigger,due,thread_id)
         self.validate_count(remaining,pattern)
         self.validate_deadline(deadline,0 if thread_id else due,pattern)
@@ -589,21 +595,34 @@ class Store:
         if bool(thread_id)!=bool(turn_id):
             raise ValueError("缺少会话或轮次标识")
         with self.lock,self.db:
+            if _followup and not self.db.in_transaction:
+                self.db.execute("begin immediate")  # serialize a sidecar producer with the app scheduler.
             owner=account or self.get("account")
             if parent_id:
                 from .dependency import validate
                 validate(0,parent_id,self.jobs())
             if not owner:
                 raise ValueError("尚未确认账户，请先刷新额度")
+            if _followup and (owner!=self.get("account") or self.get("pool")!="codex"):
+                raise ValueError("预约账户或额度池已改变")
             source=f"{thread_id}/{turn_id}" if thread_id else None
             if source and self.db.execute("select 1 from pending_receipts where thread=?",(thread_id,)).fetchone():
                 return None
-            if source and self.db.execute("select 1 from jobs where thread_id=? and (turn_id=? or state in ('sending','running'))",(thread_id,turn_id)).fetchone():
+            if _followup and self.db.execute("""select 1 from jobs where thread_id=? and
+                    (source=? or submission='unknown' or state in ('wait','pause','sending','running','check'))""",
+                    (thread_id,source)).fetchone():
+                return None
+            if not _followup and source and self.db.execute("""select 1 from jobs where thread_id=? and
+                    (state in ('sending','running') or (turn_id=? and not
+                     (followup_due>0 and state='stop' and submission='accepted' and source<>?)))""",
+                    (thread_id,turn_id,source)).fetchone():
                 return None
             cur=self.db.execute("""insert or ignore into jobs
             (kind,title,prompt,cwd,model,effort,account,thread_id,turn_id,source,state,pos,due,permission_fingerprint,submission)
             values(?,?,?,?,?,?,?,?,?,?,'wait',(select coalesce(max(pos),0)+1 from jobs),?,?,'not_sent')""",
             ("resume" if source else "new",title,prompt,cwd,model,effort,owner,thread_id,turn_id,source,due,permission_fingerprint))
+            if cur.rowcount and _followup:
+                self.db.execute("update jobs set followup_due=?,note='原会话预约已登记；到时间并确认双额度可用后只发一次' where id=?",(due,cur.lastrowid))
             if cur.rowcount:
                 if deadline:
                     self.db.execute("insert into deadlines values(?,?)",(cur.lastrowid,deadline))
@@ -808,8 +827,8 @@ class Store:
             if not tid or not row or tuple(row)!=("sending",tid,previous,"not_sent",self.get("account")):
                 raise RuntimeError("提交前任务标识已变化")
             if native_queue:
-                kind=self.db.execute("select kind,network from jobs where id=?",(jid,)).fetchone()
-                if actual_appointment is not None or not previous or tuple(kind)!=("resume",0):
+                kind=self.db.execute("select kind,network,followup_due from jobs where id=?",(jid,)).fetchone()
+                if actual_appointment is not None or not previous or tuple(kind)!=("resume",0,0):
                     raise ValueError("仅额度恢复任务可保留原生队列回执")
             if actual_appointment is not None:
                 model,effort=actual_appointment
@@ -939,7 +958,7 @@ class Store:
     def reconcile(self,record,turn,now,*,interleaved=False):
         with self.lock,self.db:
             jid=record["job"]
-            saved=self.db.execute("""select p.*,j.kind from pending_receipts p join jobs j on j.id=p.job
+            saved=self.db.execute("""select p.*,j.kind,j.followup_due from pending_receipts p join jobs j on j.id=p.job
                 where p.job=? and p.nonce=? and j.state='check' and j.account=? and j.submission='unknown'
                 and j.thread_id=p.thread and j.turn_id=p.previous""",
                 (jid,record["nonce"],self.get("account"))).fetchone()
@@ -960,7 +979,7 @@ class Store:
                 (state,turn,saved["prompt"],note,jid,saved["thread"],saved["previous"],self.get("account")))
             if not cur.rowcount:
                 return False
-            if saved["kind"]=="resume":
+            if saved["kind"]=="resume" and not saved["followup_due"]:
                 outcome="外部先接手，队列后启动" if interleaved else "已启动"
                 changed=self.db.execute("update restores set turn=?,outcome=? where rowid=? and turn is null",
                     (turn,outcome,saved["restore_row"]))
@@ -1041,8 +1060,8 @@ class Store:
                 self.db.execute("delete from schedules where job=?",(job_id,))
                 self.db.execute("delete from series_caps where job=?",(job_id,))
             if cur.rowcount and state and expected in ("sending","running"):
-                row=self.db.execute("select kind,turn_id from jobs where id=?",(job_id,)).fetchone()
-                if expected=="sending" and row["kind"]=="resume" and state in ("running","check"):
+                row=self.db.execute("select kind,turn_id,followup_due from jobs where id=?",(job_id,)).fetchone()
+                if expected=="sending" and row["kind"]=="resume" and not row["followup_due"] and state in ("running","check"):
                     result=self.db.execute("insert into restores(ts,turn,outcome) values(?,?,?)",
                         (int(time.time()),row["turn_id"] if state=="running" else None,
                          "已启动" if state=="running" else
@@ -1059,6 +1078,8 @@ class Store:
     def edit(self,job_id,**fields):
         with self.lock:
             row=next(j for j in self.jobs() if j["id"]==job_id)
+            if row.get("followup_due") and "prompt" in fields and not fields["prompt"].strip():
+                raise ValueError("原会话预约的正文不能为空")
             trigger_supplied="reset_trigger" in fields or "due" in fields
             trigger=fields.pop("reset_trigger",None)
             self.validate_reset_trigger(trigger,fields.get("due",row["due"]),row["thread_id"])
