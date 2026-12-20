@@ -63,8 +63,9 @@ def main():
             value = old.read(member)
             if name == "开始使用.txt":
                 value = value.replace(old_root[4:-6].encode("ascii"), version.encode("ascii"))
-                value += ("\r\n\r\n卸载：先退出 CCC，再双击 Uninstall-CCC.cmd。"
-                          "默认保留历史；如需同时清除本用户的 CCC 数据，请在预览后单独确认。\r\n").encode("utf-8")
+                if b"Uninstall-CCC.cmd" not in value:
+                    value += ("\r\n\r\n卸载：先退出 CCC，再双击 Uninstall-CCC.cmd。"
+                              "默认保留历史；如需同时清除本用户的 CCC 数据，请在预览后单独确认。\r\n").encode("utf-8")
             payload[name] = value
     indexed = subprocess.check_output(["git", "ls-files", "-z", "--", "CCC.pyw", "ccc", "assets/ccc.ico"], cwd=root)
     app_files = {x for x in indexed.decode("utf-8").split("\x00") if x}

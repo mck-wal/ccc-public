@@ -5,13 +5,13 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from .catalog import model_route
-from . import native_sections, owner_queue
+from . import native_sections, owner_queue, desktop_presence
 from .detect import Watch
 from .store import DEFAULT, TRACKING_CONFLICT, TRACKING_NOTES
 from .sessions import _turn_status
 from .window_change import describe
 from .retry_policy import decision
-from .rpc import ActiveWriterError, Rpc, RpcError
+from .rpc import ActiveWriterError, Rpc, RpcError, TransportError
 from .sessions import LoadInterrupted, ResumeQueueUnavailable
 
 ACTIVE_WRITER_RETRY_DELAYS=(5,10,20,40,80)
@@ -43,6 +43,10 @@ def probe_delay(attempt,exc):
 
 class UnverifiedQuota(RuntimeError):
     """Only fixed, user-facing descriptions are allowed here."""
+
+class InterruptedRead(UnverifiedQuota):
+    """Account/limit read was interrupted before a usable server response."""
+
 
 def expired(job,now):
     return bool(job.get("deadline") and now>=job["deadline"])
@@ -131,6 +135,13 @@ class Engine:
         self.external_cursor=0
         self.tracking_cursor=0
         self.retry=0
+        self._presence_reader=desktop_presence.read if getattr(api,"Rpc",None) is Rpc else None
+        self._desktop="unknown"
+        self._last_known_desktop=None
+        self._presence_due=0
+        self._last_probe_notice=None
+        self._notice_times={}
+        self.s.report_status(codex_desktop="unknown",quota_unavailable=False)
         self.anchor=None
         self.pulse_in_flight=False
         self.missing_turn=None
@@ -160,6 +171,44 @@ class Engine:
                         and row.get("turn_status") in ("sending","accepted","uncertain")):
                     store.mark_opening_uncertain(seen["at"], preserve_status=row.get("turn_status")=="accepted")
                     break
+    def _check_desktop(self,now):
+        if self._presence_reader is None or now<self._presence_due:
+            return
+        self._presence_due=now+15
+        state=self._presence_reader()
+        self._desktop=state if state in ("open","closed") else "unknown"
+        self.s.report_status(codex_desktop=self._desktop,codex_shared_host=state=="host")
+        if self._desktop=="unknown" and state!="host":
+            return
+        last=self._last_known_desktop
+        self._last_known_desktop=state
+        if state==last:
+            return
+        if self._desktop=="closed":
+            self.s.log("Codex 已关闭 · CCC 仍在后台")
+        elif last=="closed":
+            self.s.log(("桌面宿主已启动" if state=="host" else "Codex 已打开")+" · 正在重新核对额度")
+            self._last_probe_notice=None
+            self.next_read=0
+
+    def _probe_notice(self,exc):
+        # The GUI and our separate app-server are not the same process. Closing
+        # one is not an authentication failure, and cannot suspend pending jobs.
+        transport=isinstance(exc,(TransportError,InterruptedRead))
+        if self._desktop=="closed" and transport:
+            return
+        reason=("账户或权限不匹配，已阻止提交" if isinstance(exc,PermissionError) else
+                str(exc) if isinstance(exc,UnverifiedQuota) else
+                "本机 Codex 连接异常" if isinstance(exc,RpcError) else
+                "后台检查失败 · "+type(exc).__name__)
+        now=self.now()
+        last=self._notice_times.get(reason)
+        if (self._last_probe_notice!=reason and
+                (last is None or now<last or now-last>=900 or isinstance(exc,PermissionError))):
+            self._notice_times[reason]=now
+            self.s.log(f"{reason}，将自动重试")
+            self._last_probe_notice=reason
+
     def wake(self,force=False):
         if force:
             self.refresh.set()
@@ -180,12 +229,14 @@ class Engine:
         outer=self
         observations=[]
         unavailable=[]
+        transports=[]
         class Capture:
             wait_for_shutdown=outer.stop.wait
             def call(self,method,*a,**kw):
                 try:
                     result=rpc.call(method,*a,**kw)
-                except Exception:
+                except Exception as exc:
+                    transports.append(isinstance(exc,(TransportError,OSError)) and not isinstance(exc,PermissionError))
                     unavailable.append("账户读取失败" if method=="account/read" else "额度读取失败")
                     raise
                 if method=="account/rateLimits/read":
@@ -193,6 +244,7 @@ class Engine:
                 return result
         self.owner=None
         q=self.limits.read(Capture(),self.s.get("pool"))
+        read_problem=InterruptedRead if transports and all(transports) else UnverifiedQuota
         acct=q.get("account")
         owner=observations[0] if observations else None
         if any(value!=owner for value in observations):
@@ -200,7 +252,7 @@ class Engine:
             raise PermissionError("采样期间账户已变更")
         if not acct or not isinstance(owner,str) or not owner.strip() or q.get("pool")!=self.s.get("pool"):
             self.invalidate_account()
-            raise UnverifiedQuota(unavailable[0] if unavailable else "账户或额度池未确认")
+            raise read_problem(unavailable[0] if unavailable else "账户或额度池未确认")
         if not self.s.get("account"):
             self.s.set(account=acct)
         if acct!=self.s.get("account"):
@@ -209,7 +261,7 @@ class Engine:
         self.owner=owner
         if q.get("state")=="unknown" and unavailable and not self.stop.is_set():
             self.invalidate_account()
-            raise UnverifiedQuota(unavailable[0])
+            raise read_problem(unavailable[0])
         old=self.s.get("quota")
         previous_at=self.s.get("last_probe")
         if not old and self.startup_sample:
@@ -286,6 +338,8 @@ class Engine:
             else:
                 self.next_read=now+25
         self.retry=0
+        self._last_probe_notice=None
+        self.s.report_status(quota_unavailable=False)
         return q
     def invalidate_account(self):
         self.owner=None
@@ -1374,6 +1428,7 @@ class Engine:
         if self.stop.is_set():
             return 0
         now=self.now()
+        self._check_desktop(now)
         if self.s.resume_if_due(now):
             self.next_read=0
         self.s.expire_waits(now)
@@ -1415,6 +1470,8 @@ class Engine:
         if self._opening_thread is None:
             self._poll_opening()
         if not self.owner and (running or self.s.pending(now)):
+            if self.retry and now<self.next_read and not self.refresh.is_set():
+                return min(15,max(.25,self.next_read-now))
             with self.connection(isolated=True) as rpc:
                 self.probe(rpc)
         if any(j["account"]!=self.s.get("account") for j in running.values()):
@@ -1491,18 +1548,15 @@ class Engine:
                     delay=probe_delay(self.retry,exc)
                     self.next_read=self.now()+delay
                     self.snap={}
-                    if self.retry in (1,3,6):
-                        reason=("账户或权限不匹配，已阻止提交" if isinstance(exc,PermissionError) else
-                                str(exc) if isinstance(exc,UnverifiedQuota) else
-                                "本机 Codex 连接异常" if isinstance(exc,RpcError) else
-                                "后台检查失败 · "+type(exc).__name__)
-                        self.s.log(f"{reason}，将自动重试")
+                    self.s.report_status(quota_unavailable=True)
+                    self._probe_notice(exc)
                     for kind in self._lanes:
                         if kind in self._job_workers:
                             continue
                         with self.use_lane(kind):
                             if getattr(self.client,"_failure",None):
-                                self.s.log("后台连接已断开，将重新读取原会话状态，不重复提交")
+                                if self._desktop!="closed":
+                                    self.s.log("后台连接已断开，将重新读取原会话状态，不重复提交")
                                 self._release_lane()
                                 self.check_at=0
                     self.s.set(quota={"state":"unknown"})
@@ -1512,6 +1566,10 @@ class Engine:
                         if not self.owner:
                             self.next_read=self.now()+delay
                 if not self.stop.is_set():
+                    if self._presence_reader is not None:
+                        # Observe reopen promptly even during long RPC backoff;
+                        # next_read still controls the actual authenticated request.
+                        delay=min(delay,max(.25,self._presence_due-self.now()))
                     self.woken.wait(delay)
         finally:
             self.s.report_status(stopped=True)

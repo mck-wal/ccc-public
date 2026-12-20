@@ -203,10 +203,17 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         page.store.get.return_value = None
         page.account_loader = Mock()
         page.account_loader.snapshot.return_value = ({}, [], False, 1)
-        page.refresh()
+        def refresh_and_wait():
+            page.refresh()
+            deadline=time.monotonic()+4
+            while page._snapshot_running and time.monotonic()<deadline:
+                self.root.update()
+                time.sleep(.005)
+            self.assertEqual(page.load_state, "ready")
+        refresh_and_wait()
         before = page.usage_signature
         page.store.usage_rows.return_value = [dict(measured, usage_status="failed")]
-        page.refresh()
+        refresh_and_wait()
         self.assertNotEqual(page.usage_signature, before)
         self.assertEqual(sum(day.get("interrupted_tokens", 0) for day in page.daily_series), 250)
         session, = page.sessions

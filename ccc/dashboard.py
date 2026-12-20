@@ -4,7 +4,6 @@ from tkinter import ttk
 from datetime import datetime
 from .clock_ui import format_dt, format_ts
 from . import __version__
-from .store import STATES
 
 BG, PANEL, LINE = "#0e1114", "#181c20", "#2a3137"
 RAIL = "#14191d"
@@ -235,6 +234,7 @@ class Navigation:
 
 def preview(home,store,open_tasks,task_action=None):
     from .appointment import title_preview,model_label
+    from .task_display import TASK_TONES, task_badge, task_tone
     panel=tk.Frame(home,bg=PANEL,padx=17,pady=12)
     panel.pack(fill="both",expand=True)
     line=tk.Frame(panel,bg=PANEL)
@@ -254,7 +254,8 @@ def preview(home,store,open_tasks,task_action=None):
         nonlocal last
         jobs=[j for j in store.jobs() if j["state"] in ("wait","pause","running","sending","check")]
         jobs.sort(key=lambda j:("running","sending","check","wait","pause").index(j["state"]))
-        snapshot=[(j["id"],j["state"],title_preview(j),model_label(j),j["due"]) for j in jobs[:4]]
+        snapshot=[(j["id"],j["state"],title_preview(j),model_label(j),j["due"],
+                   task_badge(j),task_tone(j)) for j in jobs[:4]]
         if last==snapshot:
             return
         last=snapshot
@@ -262,19 +263,20 @@ def preview(home,store,open_tasks,task_action=None):
             widget.destroy()
         if not jobs:
             tk.Label(rows,bg=PANEL,fg=SOFT,font=(FONT,10),text="暂无待处理任务").pack(expand=True)
-        for index,(jid,state,title,model,due) in enumerate(snapshot):
-            line=tk.Frame(rows,bg=PANEL,pady=6)
+        for index,(jid,state,title,model,due,caption,tone) in enumerate(snapshot):
+            line=tk.Frame(rows,bg=PANEL,pady=5)
             line.pack(fill="x")
-            caption=STATES[state]
-            if state=="wait" and due:
-                caption+="   "+format_ts(due,"%m-%d %H:%M")
-            labels=[tk.Label(line,bg=PANEL,fg=GOLD if state in ("check","pause") else GREEN,
-                text=caption,font=(FONT,9)),
-                tk.Label(line,bg=PANEL,fg=SOFT,text=model,font=(FONT,9)),
-                tk.Label(line,bg=PANEL,fg=INK,text=title.replace("\n"," ")[:44],font=(FONT,10))]
-            labels[0].pack(side="right")
-            labels[1].pack(side="right",padx=20)
-            labels[2].pack(side="left")
+            _group,_symbol,fg,bg=TASK_TONES[tone]
+            badge=tk.Label(line,bg=bg,fg=fg,text=caption,font=(FONT,9,"bold"),padx=8,pady=3)
+            badge.is_task_badge=True
+            badge.pack(side="left",padx=(0,10))
+            when=format_ts(due,"%m-%d %H:%M") if state=="wait" and due else ""
+            meta=tk.Label(line,bg=PANEL,fg=SOFT,text=" · ".join(x for x in (model,when) if x),font=(FONT,9))
+            meta.pack(side="right",padx=(10,0))
+            name=tk.Label(line,bg=PANEL,fg=INK,text=title.replace(chr(10)," ")[:44],
+                          font=(FONT,10),anchor="w")
+            name.pack(side="left",fill="x",expand=True)
+            labels=(badge,meta,name)
             def context(event,job_id=jid,row=line):
                 if not task_action:return
                 selected[0]=job_id
@@ -282,7 +284,8 @@ def preview(home,store,open_tasks,task_action=None):
                     if isinstance(widget,tk.Frame):
                         widget.configure(bg="#294b6b" if widget is row else PANEL)
                         for child in widget.winfo_children():
-                            if isinstance(child,tk.Label):child.configure(bg="#294b6b" if widget is row else PANEL)
+                            if isinstance(child,tk.Label) and not getattr(child,"is_task_badge",False):
+                                child.configure(bg="#294b6b" if widget is row else PANEL)
                 menu.tk_popup(event.x_root,event.y_root)
                 return "break"
             line.bind("<Button-3>",context)

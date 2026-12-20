@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
+from queue import SimpleQueue, Empty
+from threading import Event, Thread
 from datetime import datetime
 from .clock_ui import format_dt, format_ts
 import math
@@ -28,7 +30,8 @@ from .usage_charts import (
 from .token_display import compact, compact_chart, compact_with_exact, exact
 from . import token_pricing as pricing
 from .account_loader import AccountLoader
-from .account_stats import account_label, combine_usage, select_usage, stats_ranking
+from .usage_page_state import load_into_queue, normalise_parents as _normalise_parents
+from .account_stats import account_label, select_usage, stats_ranking
 
 
 BG = "#0e1114"
@@ -84,18 +87,6 @@ def _root_thread(thread_id, parents):
         path.append(current)
         current = parents[current]
     return current
-
-
-def _normalise_parents(parents):
-    if not hasattr(parents, "items"):
-        return {}
-    result = {}
-    for child, parent in parents.items():
-        child = str(child or "").strip()
-        parent = str(parent or "").strip()
-        if child and parent and child != parent:
-            result[child] = parent
-    return result
 
 
 def group_sessions(rows, parents=None, merge_children=True):
@@ -539,7 +530,16 @@ class _CardsPage:
         self.list_meta_var = tk.StringVar(master=self.page, value="等待读取")
         self.status_var = tk.StringVar(master=self.page, value="正在读取本地用量记录…")
 
+        self._snapshot_queue = SimpleQueue()
+        self._snapshot_stop = Event()
+        self._snapshot_running = self._snapshot_pending = False
+        self._snapshot_ready = False
+        self._last_good_snapshot = None
+        self._snapshot_poll = self._busy_hint = None
+        self._variable_traces = []
+        self._wheel_bindings = []
         self._build()
+        self._build_load_state()
 
     def _build(self):
         self.scroll = tk.Canvas(self.page, bg=BG, highlightthickness=0, bd=0)
@@ -552,9 +552,11 @@ class _CardsPage:
         self.content = tk.Frame(self.scroll, bg=BG)
         self.form_view=FrameViewport(self.scroll,self.content,scrollbar)
         self.scroll.bind("<Configure>",lambda _e:self._schedule_daily_hover_refresh(),add="+")
-        self.page.bind_all("<MouseWheel>", self._mousewheel, add="+")
-        self.page.bind_all("<Button-4>", self._mousewheel_linux, add="+")
-        self.page.bind_all("<Button-5>", self._mousewheel_linux, add="+")
+        self._wheel_scope = self.page.winfo_toplevel()
+        for sequence, callback in (("<MouseWheel>", self._mousewheel),
+                                   ("<Button-4>", self._mousewheel_linux),
+                                   ("<Button-5>", self._mousewheel_linux)):
+            self._wheel_bindings.append((sequence, self._wheel_scope.bind(sequence, callback, add="+")))
 
         self._build_heading()
         self._build_filters()
@@ -809,7 +811,7 @@ class _CardsPage:
         tk.Label(date_box, textvariable=self.range_error_var, bg=BG, fg=ORANGE,
                  font=(FONT, 8), anchor="w").pack(side="left")
 
-        self.range_var.trace_add("write", self._range_changed)
+        self._trace_write(self.range_var, self._range_changed)
 
     def _build_account_filter(self):
         row = tk.Frame(self.content, bg=BG)
@@ -880,6 +882,9 @@ class _CardsPage:
 
     def _export_selected_csv(self):
         owners, _extras, loading, _version = self.account_loader.snapshot()
+        if getattr(self,"_snapshot_running",False) or getattr(self,"load_state","ready")!="ready":
+            self.status_var.set("正在核对本机用量，读取完成后可导出。")
+            return
         if not _account_export_ready(
             self._account_ready, loading, owners, self.account_key
         ):
@@ -1142,9 +1147,9 @@ class _CardsPage:
         second.bind("<Configure>", self._secondary_filter_layout, add="+")
         self._secondary_filter_layout()
 
-        self.search_var.trace_add("write", self._search_changed)
+        self._trace_write(self.search_var, self._search_changed)
         for variable in (self.model_var, self.source_var, self.sort_var, self.agent_var):
-            variable.trace_add("write", self._filter_changed)
+            self._trace_write(variable, self._filter_changed)
 
     def _secondary_filter_layout(self, event=None):
         width = event.width if event is not None else self.filter_second.winfo_width()
@@ -1270,13 +1275,14 @@ class _CardsPage:
     def _update_scrollregion(self, _event=None):
         self.form_view.refresh()
 
+    def _trace_write(self, variable, callback):
+        self._variable_traces.append((variable, variable.trace_add("write", callback)))
+
     def _cancel_after(self, attribute):
         after_id = getattr(self, attribute, None)
         if after_id is None:
             return
         setattr(self, attribute, None)
-        if not self.page.winfo_exists():
-            return
         try:
             self.page.after_cancel(after_id)
         except tk.TclError:
@@ -2442,92 +2448,180 @@ class _CardsPage:
         self.content.update_idletasks()
         self._update_scrollregion()
 
-    def refresh(self):
-        """Reload local usage and quota snapshots without resetting UI state."""
-        if not self.page.winfo_exists():
+    def _build_load_state(self):
+        # Cover the initial placeholders, rather than rendering zeros before I/O
+        # finishes. Keep the actual dashboard mounted so position/filters survive.
+        self.load_cover = tk.Frame(self.page, bg=BG)
+        body = tk.Frame(self.load_cover, bg=BG)
+        body.place(relx=.5, rely=.34, anchor="center")
+        self.load_title = tk.Label(body, bg=BG, fg=FG, font=(FONT, 15, "bold"))
+        self.load_title.pack()
+        self.load_detail = tk.Label(body, bg=BG, fg=MUTED, font=(FONT, 10),
+                                    justify="center", wraplength=320)
+        self.load_detail.pack(pady=(8, 10))
+        self.load_meter = tk.Label(body, text="●   ·   ·", bg=BG, fg=BLUE, font=(FONT, 10))
+        self._load_ticks = 0
+        self.load_retry = ttk.Button(body, text="重新读取", command=self.refresh)
+        self.load_badge = tk.Frame(self.page, bg=CARD, padx=9, pady=4,
+                                   highlightbackground=BORDER, highlightthickness=1)
+        self.load_badge_text = tk.Label(self.load_badge, bg=CARD, fg=BLUE, font=(FONT, 9))
+        self.load_badge_text.pack(side="left")
+        self.badge_retry = ttk.Button(self.load_badge, text="重试", command=self.refresh)
+        self._show_load_state("initial")
+        self.page.bind("<Destroy>", self._dispose_snapshot, add="+")
+
+    def _show_load_state(self, state, reason=""):
+        self.load_state = state
+        self._cancel_after("_busy_hint")
+        self.load_meter.pack_forget()
+        self.load_retry.pack_forget()
+        self.load_badge.place_forget()
+        self.badge_retry.pack_forget()
+        if state in ("initial", "failed"):
+            self.load_cover.place(x=0, y=0, relwidth=1, relheight=1)
+            self.load_cover.lift()
+            if state == "initial":
+                self.load_title.configure(text="正在加载用量统计", fg=FG)
+                self.load_detail.configure(text="正在读取本机账本并核对会话归属…")
+                self.load_meter.pack()
+                self.load_meter.configure(text="●   ·   ·")
+                self._load_ticks = 0
+            else:
+                self.load_title.configure(text="用量统计读取失败", fg=ORANGE)
+                self.load_detail.configure(text=f"没有得到本次统计结果（{reason}）。")
+                self.load_retry.pack()
+        else:
+            self.load_cover.place_forget()
+            if state in ("partial", "refreshing", "stale"):
+                self.load_badge_text.configure(
+                    text={"partial":"已显示本机账本 · 正在核对账号","refreshing":"正在更新 · 显示上次结果",
+                          "stale":"更新失败 · 保留上次结果"}[state],
+                    fg=ORANGE if state=="stale" else BLUE)
+                if state=="stale":
+                    self.badge_retry.pack(side="left", padx=(8,0))
+                self.load_badge.place(relx=1, x=-20, y=5, anchor="ne")
+                self.load_badge.lift()
+
+    def _dispose_snapshot(self, event):
+        if event.widget is not self.page:
             return
-        self.account_loader.request()
-        try:
-            rows = [dict(row) for row in self.store.usage_rows(since=0)]
-            usage_status = ""
-        except Exception as exc:
-            usage_status = f" · 用量读取失败（{type(exc).__name__}）"
-            rows = None
-
-        parent_status = ""
-        parent_reader = getattr(self.store, "parents", None)
-        if callable(parent_reader):
+        self._snapshot_stop.set()
+        self.account_loader.close()
+        for attribute in ("_snapshot_poll", "_busy_hint", "search_after",
+                          "_daily_hover_refresh_after", "_scroll_restore_after"):
+            self._cancel_after(attribute)
+        # Tcl trace commands outlive their widgets unless explicitly removed.
+        # Break their reference to the page on the Tk thread before any worker
+        # can collect a disposed Tk variable or call a leftover callback.
+        for variable, command in self._variable_traces:
             try:
-                parents = _normalise_parents(parent_reader())
-            except Exception as exc:
-                parents = {}
-                parent_status = f" · 子代理关系读取失败（{type(exc).__name__}）"
-        else:
-            parents = {}
-            parent_status = " · 尚无子代理关系数据"
-
-        history_reader = getattr(self.store, "history", None)
-        if callable(history_reader):
+                variable.trace_remove("write", command)
+            except tk.TclError:
+                pass
+        self._variable_traces.clear()
+        for sequence, command in self._wheel_bindings:
             try:
-                history = [dict(row) for row in history_reader(since=0)]
-                history_status = ""
-            except Exception as exc:
-                history = []
-                history_status = f" · 额度历史读取失败（{type(exc).__name__}）"
+                self._wheel_scope.unbind(sequence, command)
+            except tk.TclError:
+                pass
+        self._wheel_bindings.clear()
+
+    def refresh(self):
+        """Start or coalesce a refresh. Only the UI thread may touch Tk."""
+        if self._snapshot_stop.is_set():
+            return
+        if self._snapshot_running:
+            self._snapshot_pending = True
+            return
+        self._snapshot_running = True
+        self.current_csv_button.configure(state="disabled")
+        if not self._snapshot_ready:
+            self._show_load_state("initial")
         else:
-            history = []
-            history_status = " · 暂无额度历史接口"
+            # Most refreshes are fast: don't flash a banner every time the clock ticks.
+            self._busy_hint = self.page.after(250, lambda: self._show_load_state("refreshing"))
+        Thread(target=load_into_queue,
+               args=(self.store, self.account_loader, self._snapshot_stop, self._snapshot_queue),
+               daemon=True,name="CCC-usage-page").start()
+        self._snapshot_poll = self.page.after(45, self._finish_snapshot)
 
-        quota_reader = getattr(self.store, "get", None)
+    def _finish_snapshot(self):
+        self._snapshot_poll = None
+        if self._snapshot_stop.is_set():
+            return
         try:
-            quota = quota_reader("quota") if callable(quota_reader) else None
-            quota = dict(quota) if isinstance(quota, dict) else None
-            quota_status = ""
-        except Exception as exc:
-            quota = None
-            quota_status = f" · 当前额度读取失败（{type(exc).__name__}）"
+            stage, data, error = self._snapshot_queue.get_nowait()
+        except Empty:
+            if self.load_state=="initial":
+                self._load_ticks += 1
+                if self._load_ticks % 5 == 0:
+                    phases = ("●   ·   ·","·   ●   ·","·   ·   ●")
+                    self.load_meter.configure(text=phases[(self._load_ticks//5)%3])
+            self._snapshot_poll = self.page.after(60, self._finish_snapshot)
+            return
+        if stage=="partial" and (self._snapshot_ready or self.account_key!="*"):
+            # Never replace a previous complete snapshot (or a selected user)
+            # with partial, unfiltered data.
+            self._snapshot_poll = self.page.after(45, self._finish_snapshot)
+            return
+        if not error:
+            try:
+                self._apply_snapshot(data)
+            except Exception as exc:
+                error = type(exc).__name__
+                # A renderer may have invalidated its own cache before failing.
+                # Don't show an incomplete redraw as though it were last-good.
+                self.usage_signature = self.quota_signature = None
+                if self._last_good_snapshot is not None:
+                    try:
+                        self._apply_snapshot(self._last_good_snapshot)
+                    except Exception:
+                        self._snapshot_ready = False
+                        self.usage_signature = self.quota_signature = None
+        if error:
+            self.current_csv_button.configure(state="disabled")
+            self._show_load_state("stale" if self._snapshot_ready else "failed", error)
+            self.status_var.set(f"用量读取失败（{error}）")
+        else:
+            self._snapshot_ready = True
+            self._last_good_snapshot = data
+            self._show_load_state("partial" if stage=="partial" else "ready")
+        if stage=="partial":
+            self._snapshot_poll = self.page.after(60, self._finish_snapshot)
+            return
+        self._snapshot_running = False
+        if self._snapshot_pending:
+            self._snapshot_pending = False
+            self.refresh()
 
-        quota_account = quota.get("account") if quota else None
-        self.current_account = (
-            quota_account if isinstance(quota_account, str)
-            and re.fullmatch(r"[0-9a-fA-F]{16}", quota_account) else ""
-        )
-        owners, extra_rows, account_loading, account_version = self.account_loader.snapshot()
-        self._account_loading_seen = bool(account_loading and self._account_ready)
+    def _apply_snapshot(self, data):
+        parents = self.parents if data.warnings[0] else data.parents
+        history = self.history_rows if data.warnings[1] else data.history
+        quota = self.quota if data.warnings[2] else data.quota
+        parent_status, history_status, quota_status = data.warnings
+        if not quota_status:
+            self.current_account = data.account
+        owners, _, partial, account_version = data.attribution
+        self._account_loading_seen = False
         self.local_account_keys = set(owners.values()) if owners else set()
-        if not account_loading:
-            self._account_ready = True
-        if hasattr(self, "current_csv_button"):
-            self.current_csv_button.configure(state=(
-                "normal" if _account_export_ready(
-                    self._account_ready, account_loading, owners, self.account_key
-                ) else "disabled"
-            ))
-        if rows is not None and _account_snapshot_ready(self._account_ready, account_loading):
-            owner_map = owners or {}
-            combined = combine_usage(rows, owner_map, extra_rows)
-            fields = (
-                "turn", "thread_id", "title", "model", "role", "ts",
-                "input", "cached", "output", "reasoning", "total",
-                "duration_ms", "first_ms", "account_key", "usage_status",
-            )
-            signature = (
-                tuple(tuple(row.get(key) for key in fields) for row in combined),
-                tuple(sorted(parents.items())), account_version, self.current_account,
-                local_day(datetime.now().timestamp()),
-            )
-            self.parents = parents
-            if signature != self.usage_signature:
-                self.all_rows = combined
-                self.usage_signature = signature
-                self._session_cache = None
-                self._update_account_choices()
-                self._rebuild_account_filters()
-                self._session_cache_key = None
-                self._chart_signature = None
-                self.render()
-        elif self._account_loading_seen:
-            self.account_status_var.set("归属读取中，暂用已缓存结果")
+        self._account_ready = not partial
+        self.account_box.configure(state="disabled" if partial else "readonly")
+        self.machine_ranking_button.configure(state="disabled" if partial else "normal")
+        self.current_csv_button.configure(state=(
+            "normal" if _account_export_ready(not partial, partial, owners, self.account_key) else "disabled"
+        ))
+        signature = (data.row_signature,tuple(sorted(parents.items())),account_version,
+                     self.current_account, local_day(datetime.now().timestamp()))
+        self.parents = parents
+        if signature != self.usage_signature:
+            self.all_rows = data.combined
+            self.usage_signature = signature
+            self._session_cache = None
+            self._update_account_choices()
+            self._rebuild_account_filters()
+            self._session_cache_key = None
+            self._chart_signature = None
+            self.render()
 
         history_signature = tuple(
             (row.get("ts"), row.get("five"), row.get("week"),
@@ -2541,13 +2635,13 @@ class _CardsPage:
             self.quota_signature = quota_signature
             self._update_quota()
 
-        if self._account_loading_seen:
-            account_status = " · 账号归属加载中"
+        if partial:
+            account_status = " · 账号归属加载中，仅显示账本已有记录"
         elif owners is None:
             account_status = " · 账号归属暂不可用，未归属记录已隔离显示"
         else:
             account_status = ""
-        self.refresh_note = usage_status + parent_status + history_status + quota_status + account_status
+        self.refresh_note = parent_status + history_status + quota_status + account_status
         self.status_var.set(
             f"{self.account_var.get()}视图 · {len(self.rows):,}/{len(self.all_rows):,} 条本机轮次 · "
             f"{format_dt(datetime.now(),'%H:%M:%S')} 更新{self.refresh_note}"

@@ -1,6 +1,7 @@
 """Local Tk dashboard. All I/O beyond the queue runs on the engine thread."""
 from datetime import datetime
-from .clock_ui import format_ts, localize_dated_text
+from .clock_ui import format_ts
+from .run_log_ui import RunLog, log_level
 import re
 from pathlib import Path
 from time import time
@@ -84,6 +85,9 @@ def _responsive_toolbar(container, controls):
                 widget,pad,expand=controls[index]
                 widget.grid(in_=master,row=0,column=position,sticky="ew" if expand else "w",
                             padx=pad,pady=(0,6))
+                # The grid master is a younger sibling, not the widget's Tk parent.
+                # Without restoring stacking order it paints over the control on Windows.
+                widget.tkraise()
                 if expand:
                     master.grid_columnconfigure(position,weight=1)
         state["rows"]=rows
@@ -95,40 +99,6 @@ def _responsive_toolbar(container, controls):
     for widget,_pad,_expand in controls:
         widget.bind("<Configure>",schedule,add="+")
     schedule()
-LOG_LEVELS={
-    "error":("失败","#ff9eab","#35252c"),
-    "warning":("待处理","#ffd18b","#302c24"),
-    "success":("完成","#85ddb3","#1c2e29"),
-    "info":("信息","#a6b9c9","#1c252d"),
-}
-def log_level(message):
-    """Classify operator-facing logs without treating stated 'no error' as a failure."""
-    t=str(message)
-    t=re.sub(r"(?:未发生|未检测到|未出现|无|没有|没有发生)(?:实际)?(?:错误|异常|失败)", "",t)
-    if re.search(r"失败|出错|报错|异常退出|错误|exception|failed|traceback",t,re.I):
-        return "error"
-    if re.search(r"需核对|待核对|未核实|无法|未成功|不确定|未确认|超时|拒绝|暂停|中断|未能",t):
-        return "warning"
-    if re.search(r"成功|已完成|已恢复|已确认|已启动|已保存|已导出|已续作",t):
-        return "success"
-    return "info"
-
-
-def log_anchor(old,new,top_line):
-    """Map a visible log text line back to the same event after fresh rows arrive."""
-    first=1
-    for event in old:
-        end=first+str(event[1]).count("\n")+1
-        if top_line<end:
-            try:
-                position=new.index(event)
-            except ValueError:
-                return None
-            return top_line-first+1+sum(str(msg).count("\n")+1 for _ts,msg in new[:position])
-        first=end
-    return None
-
-
 def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None,*,radar=None):
     from .overview import summary
     from .hover_help import HoverHelp
@@ -629,6 +599,13 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         form_view.refresh(top=True)
         d.grab_set()
         content.focus_set()
+    from .task_display import (TASK_FILTERS, TaskFilters, configure_task_tree, task_badge,
+                               task_kind, task_matches, task_tone)
+    # Put the actionable statuses at the top, not beyond the model/notes columns.
+    quick_states=box(tasks)
+    quick_states.pack(fill="x",pady=(0,4))
+    status_var=tk.StringVar(root,value="全部")
+    task_filters=TaskFilters(quick_states,status_var,_responsive_toolbar)
     bar=box(tasks)
     bar.pack(fill="x",pady=(0,8))
     def act(op,ids_override=None):
@@ -746,7 +723,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         wake()
     def dashboard_task_action(jid,op):
         act(op,[str(jid)])
-    toolbar_controls=[]
+    reserve_button=button(bar,"＋ 预约新对话",lambda:edit(None),True)
+    toolbar_controls=[(reserve_button,(0,10),False)]
     for op,n in (("details","详情"),("edit","编辑"),("pause","暂停"),("wait","重新排队")):
         widget=button(bar,n,lambda op=op:act(op))
         toolbar_controls.append((widget,(0,6),False))
@@ -760,8 +738,6 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     for op,n in (("copy","复制"),("up","上移"),("down","下移"),("group","分组"),("rank","优先级"),("cancel","取消任务"),("remove","移出列表…")):
         options.add_command(label=n,command=lambda k=op:act(k))
     toolbar_controls.append((menu,(0,6),False))
-    reserve_button=button(bar,"＋ 预约新对话",lambda:edit(None),True)
-    toolbar_controls.append((reserve_button,(8,0),False))
     filters=box(tasks)
     filters.pack(fill="x",pady=(0,8))
     filter_controls=[]
@@ -770,8 +746,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     search_var=tk.StringVar(root)
     search_entry=ttk.Entry(filters,textvariable=search_var)
     filter_controls.append((search_entry,(0,8),True))
-    status_var=tk.StringVar(root,value="全部")
-    status_combo=ttk.Combobox(filters,textvariable=status_var,state="readonly",width=12,values=("全部",)+tuple(STATES.values())+(EXTERNAL_HANDOFF_LABEL,))
+    status_combo=ttk.Combobox(filters,textvariable=status_var,state="readonly",width=12,
+        values=tuple(dict.fromkeys((*TASK_FILTERS,*STATES.values(),EXTERNAL_HANDOFF_LABEL))))
     filter_controls.append((status_combo,(0,6),False))
     folder_var=tk.StringVar(root,value="全部分组")
     def current_folder():
@@ -835,6 +811,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     task_status=label(footer,"",9,MUTED)
     task_status.pack(side="right")
     tree=ttk.Treeview(tasks,columns=("kind","rank","folder","title","model","state","note"),show="headings",selectmode="extended",height=5)
+    configure_task_tree(tree)
     register_scroll_area(filters,tree)
     for k,n,size,min_size,stretch in task_columns(scale):
         tree.heading(k,text=n,anchor="w")
@@ -892,24 +869,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         notice("续接词已保存")
     button(tools,"保存",save_template,True).pack(side="left")
     button(tools,"恢复默认",lambda:save_template(True)).pack(side="left",padx=7)
-    log_header=box(logs,padx=8,pady=5)
-    log_header.pack(fill="x",pady=(0,6))
-    label(log_header,"运行记录按时间倒序，最多显示最近 100 条。",9,MUTED).pack(side="left")
-    button(log_header,"回到最新",lambda:logview.yview_moveto(0)).pack(side="right")
-    for key in ("error","warning","success"):
-        caption,fg,_=LOG_LEVELS[key]
-        label(log_header,"● "+caption,color=fg,bg=PANEL,bold=True).pack(side="left",padx=(0,12))
-    logview=tk.Text(logs,font=(FONT,10),height=6,borderwidth=0,wrap="word",state="disabled",
-                    padx=12,pady=8,spacing1=5,spacing3=5)
-    logview.tag_configure("log-time",foreground="#92a6b7")
-    for key,(_,fg,bg) in LOG_LEVELS.items():
-        logview.tag_configure("log-"+key,foreground=fg,background=bg)
-        if key in ("error","warning"):
-            logview.tag_configure("log-message-"+key,foreground=fg)
-    log_scroll=ttk.Scrollbar(logs,orient="vertical",command=logview.yview)
-    logview.configure(yscrollcommand=log_scroll.set)
-    log_scroll.pack(side="right",fill="y")
-    logview.pack(fill="both",expand=True)
+    run_log=RunLog(logs)
     startup=tk.BooleanVar(root,autostart_get())
     def start_change():
         try:
@@ -1051,18 +1011,20 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         names=["全部分组","未分组"]+sorted({"组 · "+j["folder"] for j in rows if j["folder"]})
         folders.configure(values=names)
         if folder_var.get() not in names:folder_var.set("全部分组")
-        visible=[]
+        scoped=[]
         for j in rows:
             if folder_var.get() not in ("全部分组",("组 · "+j["folder"]) if j["folder"] else "未分组"):
                 continue
             state_label=task_state_label(j["state"],j["note"])
             identifiers=" ".join(str(j.get(k,"")) for k in ("conversation_id","session_id","thread_id","conversation","session","chat_id","conversationId","sessionId","threadId"))
-            searchable=" ".join((f"#{j['id']}",appointment.title_preview(j),appointment.model_label(j),str(j.get("name","")),identifiers))
+            searchable=" ".join((f"#{j['id']}",appointment.title_preview(j),appointment.model_label(j),
+                                 state_label,task_kind(j),j["folder"] or "",j["note"] or "",
+                                 str(j.get("name","")),identifiers))
             if query and query not in searchable.casefold():
                 continue
-            if selected_state!="全部" and selected_state!=state_label:
-                continue
-            visible.append(j)
+            scoped.append(j)
+        task_filters.update(scoped,selected_state)
+        visible=[j for j in scoped if task_matches(j,selected_state)]
         visible_ids={str(j["id"]) for j in visible}
         for iid in tree.get_children():
             if iid not in visible_ids:
@@ -1088,15 +1050,16 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                     note="等待调度检查"
             if j["deadline"] and j["state"] in ("wait","pause"):
                 note="最迟 "+stamp(j["deadline"],seconds=False)+" · "+note
-            kind={"daily":"每天","weekdays":"工作日","weekly":"每周"}.get(j["pattern"],("网络重试" if j["network"] else "额度恢复") if j["kind"]=="resume" else "预约")
+            kind=task_kind(j)
             if j["remaining"]:
                 note=f"剩 {j['remaining']} 期 · "+note
-            vals=(kind,("高","普通","低")[j["priority"]],j["folder"] or "—",f"  #{i} {appointment.title_preview(j)}","  "+appointment.model_label(j),task_state_label(j["state"],j["note"]),note)
+            vals=(kind,("高","普通","低")[j["priority"]],j["folder"] or "—",f"  #{i} {appointment.title_preview(j)}","  "+appointment.model_label(j),task_badge(j),note)
+            tags=("task-"+task_tone(j),)
             if tree.exists(i):
-                tree.item(i,values=vals)
+                tree.item(i,values=vals,tags=tags)
                 tree.move(i,"",idx)
             else:
-                tree.insert("","end",iid=i,values=vals)
+                tree.insert("","end",iid=i,values=vals,tags=tags)
         task_selection_changed()
         if visible:
             task_empty.place_forget()
@@ -1134,12 +1097,18 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         nonlocal status_key,tip
         with store.lock:
             q=store.get("quota")
-            revision=store.db.total_changes
+            diagnostic=getattr(store,"diagnostics",{})
+            desktop=diagnostic.get("codex_desktop")
+            quota_unavailable=diagnostic.get("quota_unavailable",False)
+            shared_host=diagnostic.get("codex_shared_host",False)
+            revision=(store.db.total_changes,desktop,quota_unavailable,shared_host)
         if revision!=status_key:
             paused=store.get("paused")
             toggles["paused"].set(paused)
             line,tip=summary(store.queue_status(),q,paused)
             until=store.get("pause_until")
+            if desktop=="closed":
+                tip+=" | Codex 已关闭"
             if paused and until:
                 tip+="｜"+stamp(until,seconds=False)+" 恢复"
             counts.configure(text=line)
@@ -1156,9 +1125,16 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             upcoming="复核中" if probe and probe<=time() else countdown(probe)
             until=store.get("pause_until")
             heading=stamp(until,seconds=False)+" 恢复" if until else "调度暂停" if store.get("paused") else state
-            health.configure(text=f"●  {heading}    更新于 {last}    下次检查 {upcoming}",fg=GREEN if heading==state and state=="窗口已开启" else MUTED)
+            connection = "Codex 已关闭  ·  " if desktop=="closed" else ""
+            if quota_unavailable:
+                live_host="桌面仍在运行  ·  " if shared_host else ""
+                health.configure(text=f"●  {connection or live_host}额度暂不可读",fg=GOLD)
+            else:
+                color=GOLD if desktop=="closed" else GREEN if heading==state and state=="窗口已开启" else MUTED
+                health.configure(text=f"●  {connection}{heading}    更新于 {last}    下次检查 {upcoming}",fg=color)
         except (OSError,OverflowError,TypeError,ValueError):
-            health.configure(text=("调度暂停" if store.get("paused") else state)+" · 时间待确认")
+            health.configure(text=("Codex 已关闭 · " if desktop=="closed" else "")+
+                             ("调度暂停" if store.get("paused") else state)+" · 时间待确认")
         for k,(number,meter,detail) in zip(("five","week"),gauges):
             used=q.get(k+"_used")
             reset=q.get(k+"_reset")
@@ -1240,29 +1216,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         elif key==str(following):
             refresh_follow()
         elif key==str(logs):
-            events=store.events()
-            if previous[1]!=events:
-                old=previous[1] or []
-                first=logview.yview()[0]
-                top_line,top_col=map(int,logview.index("@0,0").split("."))
-                anchor=log_anchor(old,events,top_line) if first>0 else None
-                previous[1]=events
-                logview.configure(state="normal")
-                logview.delete("1.0","end")
-                if not events:
-                    logview.insert("1.0","暂无操作记录")
-                for i,(ts,msg) in enumerate(events):
-                    if i:
-                        logview.insert("end","\n")
-                    lvl=log_level(msg)
-                    logview.insert("end",f"{stamp(ts)}   ","log-time")
-                    logview.insert("end",f" {LOG_LEVELS[lvl][0]} ","log-"+lvl)
-                    logview.insert("end",f"   {localize_dated_text(msg)}","log-message-"+lvl if lvl in ("error","warning") else ())
-                logview.configure(state="disabled")
-                if anchor is not None:
-                    logview.yview(f"{anchor}.{top_col}")
-                else:
-                    logview.yview_moveto(first)
+            with store.lock:
+                desktop=getattr(store,"diagnostics",{}).get("codex_desktop")
+            run_log.render(store.events(),desktop)
     tabs.on_change=lambda:(dismiss_help(),refresh_page())
     def attach_overview_header_help():
         for widget in HoverHelp._descendants(root):

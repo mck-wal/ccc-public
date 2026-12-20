@@ -23,7 +23,10 @@ class UIPolishTests(unittest.TestCase):
         def cleanup():
             self.root.update_idletasks()
             for callback in self.root.tk.call("after","info"):
-                self.root.after_cancel(callback)
+                try:
+                    self.root.after_cancel(callback)
+                except TypeError:  # Native Tk timers may carry a Tcl argument list.
+                    self.root.tk.call("after","cancel",callback)
             self.root.destroy()
             self.db.close()
             self.tmp.cleanup()
@@ -112,7 +115,7 @@ class UIPolishTests(unittest.TestCase):
         self.navigate("概览")
         self.navigate("运行记录")
         self.assertEqual(box.get("@0,0","@0,0 lineend"),anchor)
-        widget_with_text(box.master,"回到最新").invoke()
+        widget_with_text(box.master.master,"回到最新").invoke()
         self.root.update()
         self.assertEqual(box.yview()[0],0)
         self.assertIn("newest line",box.get("1.0","1.end"))

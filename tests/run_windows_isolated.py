@@ -2,6 +2,7 @@
 import contextlib
 import ctypes as c
 from ctypes import wintypes as w
+import gc
 import os
 from pathlib import Path
 from subprocess import list2cmdline
@@ -32,6 +33,21 @@ def assert_isolated(tag):
     if not tag.startswith("CCC-Radar-Test-") or desktop_name(h)!=tag or input_desktop()==tag:
         raise RuntimeError("Isolation guard refused to run Tk tests")
 
+class _TkSafeTestResult(unittest.TextTestResult):
+    """Reclaim cyclic Tk fixtures on the UI thread between independent cases."""
+
+    def startTest(self, test):
+        # unittest drops the previous case after stopTest. Destroyed Tk
+        # widget/variable cycles must be collected here, before the next
+        # case starts a data worker that could otherwise trigger collection.
+        gc.collect()
+        super().startTest(test)
+
+    def stopTestRun(self):
+        gc.collect()
+        super().stopTestRun()
+
+
 def child(tag,temp,patterns):
     assert_isolated(tag)
     for key in ("LOCALAPPDATA","APPDATA","CODEX_HOME","TEMP","TMP"):
@@ -45,7 +61,7 @@ def child(tag,temp,patterns):
         print("Verified private desktop",tag,flush=True)
         suite=unittest.TestSuite(unittest.defaultTestLoader.discover("tests",pattern=p)
                                  for p in (patterns or ["test*.py"]))
-        result=unittest.TextTestRunner(stream=out,verbosity=1).run(suite)
+        result=unittest.TextTestRunner(stream=out,verbosity=1,resultclass=_TkSafeTestResult).run(suite)
         assert_isolated(tag)
     return int(not result.wasSuccessful())
 

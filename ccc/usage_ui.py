@@ -215,7 +215,7 @@ def build(parent, store, wake=lambda:None):
                 series=[(format_ts(h["ts"],"%m-%d %H:%M"),100-h["five"],100-h["week"]) for h in history]
                 latest=max(history,key=lambda h:h["ts"]) if history else None
                 metrics(("采样点",len(history)),("五小时剩余",f"{100-latest['five']:g}%" if latest else "—"),
-                        ("每周剩余",f"{100-latest['week']:g}%" if latest else "—"),("保留周期","90 天"))
+                        ("每周剩余",f"{100-latest['week']:g}%" if latest else "—"),("起始采样",format_ts(history[0]["ts"],"%m-%d %H:%M") if history else "—"))
                 summary.set("余额走势 · 本机采样" if history else "本时段暂无额度快照")
                 status.set("剩余百分比随重置而回升，离线时段无采样。")
             else:

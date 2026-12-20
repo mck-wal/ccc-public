@@ -18,6 +18,9 @@ class FakeWidget:
     def grid(self, **kwargs):
         self.placed = kwargs
 
+    def tkraise(self):
+        self.raised = True
+
     def bind(self, *_args, **_kwargs):
         pass
 
@@ -80,6 +83,7 @@ class ToolbarWrapTests(unittest.TestCase):
         with patch("ccc.ui.box", side_effect=lambda parent: FakeContainer(parent.width)):
             _responsive_toolbar(container, controls)
         self.assertTrue(all(widget.placed is not None for widget in widgets))
+        self.assertTrue(all(widget.raised for widget in widgets))
         masters={widget.placed["in_"] for widget in widgets}
         self.assertGreater(len(masters), 1)
         for master in masters:

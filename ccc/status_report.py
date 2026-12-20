@@ -69,11 +69,15 @@ def render(store,now=None):
         ]
         if owner and anchor.get("account")==owner:
             rows.append("上次计时提交记录    "+_stamp(anchor.get("at")))
-        if evidence.get("probe_errors"):
+        closed=evidence.get("codex_desktop")=="closed"
+        if closed:
+            rows.append("Codex 已关闭 · "+("后台暂未读到额度，稍后自动复查。" if evidence.get("quota_unavailable")
+                                       else "CCC 后台独立运行。"))
+        if evidence.get("probe_errors") and not closed:
             rows.append(f"连续 {evidence['probe_errors']} 次后台检查未完成，正在重试。")
         if evidence.get("monitor_retry"):
             rows.append("轮次跟踪断开，计划只读复核    "+_stamp(evidence["monitor_retry"]))
-        if last and now-last>180:
+        if last and now-last>180 and not closed:
             rows.append("读数已超过三分钟，请刷新额度或检查本机连接。")
         rows.extend(["","任务调度",queue])
         if paused and end:
