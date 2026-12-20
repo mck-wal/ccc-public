@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from .clock_ui import format_dt, format_ts
+from .radar_spacing import merge_calendar_history, public_reset_spacing_90d
 from math import ceil, isfinite
 from statistics import median
 from urllib.parse import urlsplit
@@ -161,38 +162,6 @@ def present(view,now=None):
     return dict(notice=notice,local=obs,forecast=_forecast(view.get("forecast")),stats=_scalar(view.get("stats")) or stat,
                 status=status,rows=rows)
 
-def merge_calendar_history(events):
-    """Join corroborated history by reset type, Beijing date and exact post/round ID."""
-    def ids(e):
-        values=[e.get("round_key")]
-        raw=e.get("id") or ""
-        if isinstance(raw,str) and raw.startswith("codexradar:x:"):
-            values.append(raw.rsplit(":",1)[-1])
-        values.extend(e.get("linked_posts") or ())
-        original=e.get("original_url") or ""
-        m=re.fullmatch(r"https://(?:x|twitter)\.com/[^/]+/status/([0-9]{6,25})/?",original)
-        if m: values.append(m[1])
-        return {v for v in values if isinstance(v,str) and re.fullmatch(r"[0-9]{6,25}",v)}
-    base=[]
-    for raw in sorted((e for e in events if isinstance(e,Mapping)),
-                      key=lambda e:e.get("source_name")=="AI 哨兵"):
-        e=dict(raw)
-        if e.get("status")!="confirmed" or not e.get("date_label") or not ids(e):
-            base.append(e)
-            continue
-        candidates=[v for v in base if v.get("status")=="confirmed"
-                    and v.get("kind")==e.get("kind") and v.get("date_label")==e.get("date_label")
-                    and v.get("source_name")!=e.get("source_name") and ids(v)&ids(e)]
-        if len(candidates)!=1:
-            base.append(e)
-            continue
-        old=candidates[0]
-        old["source_labels"]=list(dict.fromkeys((old.get("source_labels") or [old.get("source_name")])
-                                   +(e.get("source_labels") or [e.get("source_name")])))
-        old["secondary_url"]=e.get("source_url")
-        old["cross_checked"]=True
-    return base
-
 def calendar_view(view, now=None):
     """Pure calendar data; a publication, expected reset and confirmation are distinct."""
     from datetime import date
@@ -277,6 +246,13 @@ class RadarPanel(ttk.Frame):
             label=tk.Label(box,bg="#20272e",fg=INK,font=(FONT,15,"bold"),anchor="w",justify="left")
             label.pack(fill="x")
             self._labels[key]=label
+        spacing=tk.Frame(summary,bg=PANEL)
+        spacing.grid(row=1,column=0,columnspan=3,sticky="ew",pady=(7,0))
+        tk.Label(spacing,text="近 90 天平均重置间隔",bg=PANEL,fg=SOFT,font=(FONT,10)).pack(side="left")
+        self.spacing_value=tk.Label(spacing,bg=PANEL,fg=self.COLORS["reset"],font=(FONT,12,"bold"))
+        self.spacing_value.pack(side="left",padx=(8,10))
+        self.spacing_context=tk.Label(spacing,bg=PANEL,fg=SOFT,font=(FONT,9))
+        self.spacing_context.pack(side="left")
         toolbar=ttk.Frame(self)
         toolbar.grid(row=1,column=0,sticky="ew",pady=(0,5))
         self.month_label=ttk.Label(toolbar,font=(FONT,15,"bold"),width=13)
@@ -362,6 +338,9 @@ class RadarPanel(ttk.Frame):
         if fresh and all(type(values.get(k)) is int and 0<=values[k]<=100 for k in ("24h","48h")):
             line=f"24h {values['24h']}%   /   48h {values['48h']}%"
         self._labels["odds"].configure(text=line)
+        spacing=public_reset_spacing_90d(view.get("events") or (),time.time())
+        self.spacing_value.configure(text=spacing.caption)
+        self.spacing_context.configure(text=f"{spacing.events} 次重置 · {spacing.gaps} 段间隔 · 仅已收录的完成时间")
         self._labels["latest"].configure(text=self.latest.strftime("%m 月 %d 日") if self.latest else "暂无记录")
         self._draw()
 
@@ -458,6 +437,7 @@ class RadarPanel(ttk.Frame):
         scroll.pack(fill="both",expand=True)
         status=present(self.raw)["status"]
         for caption,style in ((HELP+"\n\n"+status,{}),
+                              ("近 90 天平均间隔取自公开台账记录的实际完成时间；同一轮不重复计数，至少两次才计算。仅有确认登记日期、预告、重置卡和本机例行刷新不计入。来源可能漏记，均值不是下一次重置的预测。",{"foreground":"#a5b0b6"}),
                               ("概率来自 Reset Observatory，仅供参考；超过 6 小时不显示。",{"foreground":"#a5b0b6"})):
             entry=ttk.Label(p,text=caption,wraplength=420,justify="left",**style)
             entry.pack(fill="x",pady=(0,8))

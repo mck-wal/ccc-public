@@ -40,7 +40,7 @@ class UiSmokeTests(unittest.TestCase):
             "概览":(),"用量统计":(),"自动开启用量":(),"额度历史":(),
             "任务中心":(),"运行记录":(),
             "更多工具":("统计与导出","项目","上下文","跟踪"),
-            "设置":("常规","继续原会话的提示词","低额度收尾提醒"),
+            "设置":("常规","继续原会话的提示词","低额度收尾提醒","关于与更新"),
         }
         for label,subpages in screens.items():
             with self.subTest(page=label):

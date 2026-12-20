@@ -2,7 +2,8 @@
 import tkinter as tk
 from tkinter import ttk
 from datetime import datetime
-from .clock_ui import format_dt, format_ts
+from .clock_ui import format_dt
+from .task_clock import clock_config, start_label
 from . import __version__
 
 BG, PANEL, LINE = "#0e1114", "#181c20", "#2a3137"
@@ -252,9 +253,17 @@ def preview(home,store,open_tasks,task_action=None):
         menu.add_command(label="打开任务中心",command=open_tasks)
     def refresh():
         nonlocal last
-        jobs=[j for j in store.jobs() if j["state"] in ("wait","pause","running","sending","check")]
+        all_rows=store.jobs(display=True)
+        cfg=clock_config(store)
+        by_id={j["id"]:j for j in all_rows}
+        def timing(j):
+            if j["state"]=="wait":
+                if store.excluded(j):return "已排除自动续作"
+                if reason:=store.hold_reason(j,by_id):return reason
+            return start_label(j,cfg)
+        jobs=[j for j in all_rows if j["state"] in ("wait","pause","running","sending","check")]
         jobs.sort(key=lambda j:("running","sending","check","wait","pause").index(j["state"]))
-        snapshot=[(j["id"],j["state"],title_preview(j),model_label(j),j["due"],
+        snapshot=[(j["id"],j["state"],title_preview(j),model_label(j),timing(j),
                    task_badge(j),task_tone(j)) for j in jobs[:4]]
         if last==snapshot:
             return
@@ -263,20 +272,25 @@ def preview(home,store,open_tasks,task_action=None):
             widget.destroy()
         if not jobs:
             tk.Label(rows,bg=PANEL,fg=SOFT,font=(FONT,10),text="暂无待处理任务").pack(expand=True)
-        for index,(jid,state,title,model,due,caption,tone) in enumerate(snapshot):
+        for index,(jid,state,title,model,when,caption,tone) in enumerate(snapshot):
             line=tk.Frame(rows,bg=PANEL,pady=5)
             line.pack(fill="x")
             _group,_symbol,fg,bg=TASK_TONES[tone]
             badge=tk.Label(line,bg=bg,fg=fg,text=caption,font=(FONT,9,"bold"),padx=8,pady=3)
             badge.is_task_badge=True
             badge.pack(side="left",padx=(0,10))
-            when=format_ts(due,"%m-%d %H:%M") if state=="wait" and due else ""
-            meta=tk.Label(line,bg=PANEL,fg=SOFT,text=" · ".join(x for x in (model,when) if x),font=(FONT,9))
+            meta=tk.Label(line,bg=PANEL,fg=SOFT,text=model,font=(FONT,9))
             meta.pack(side="right",padx=(10,0))
-            name=tk.Label(line,bg=PANEL,fg=INK,text=title.replace(chr(10)," ")[:44],
+            body=tk.Frame(line,bg=PANEL)
+            body.pack(side="left",fill="x",expand=True)
+            name=tk.Label(body,bg=PANEL,fg=INK,text=title.replace(chr(10)," ")[:44],
                           font=(FONT,10),anchor="w")
-            name.pack(side="left",fill="x",expand=True)
-            labels=(badge,meta,name)
+            name.pack(fill="x")
+            labels=[badge,meta,body,name]
+            if when:
+                hint=tk.Label(body,bg=PANEL,fg=SOFT,text=when,font=(FONT,9),anchor="w")
+                hint.pack(fill="x")
+                labels.append(hint)
             def context(event,job_id=jid,row=line):
                 if not task_action:return
                 selected[0]=job_id

@@ -66,6 +66,7 @@ def parse(data,now=None):
                              original_url=original,kind=kind,status="confirmed",official=False,
                              title=clean(r.get("title")) or ("临时重置" if kind=="automatic" else "重置卡"),
                              date_label=date_label,observed_at=int(complete.timestamp()),
+                             completed_at=int(complete.timestamp()),
                              detail="AI 哨兵台账；记录时间不等于你的账号到账。"+clean(r.get("summary"),220),
                              claimed_scope=clean(r.get("scope")),precision="date"))
     if not rows:

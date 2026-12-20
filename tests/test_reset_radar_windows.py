@@ -48,6 +48,15 @@ class RadarWindows(unittest.TestCase):
                     panel.render({"events":[{"date_label":today.isoformat(),"kind":"automatic",
                                              "status":"confirmed","source_name":"CodexRadar"}]})
                     self.assertIn("重置",panel.detail.cget("text"))
+                    self.assertEqual(panel.spacing_value.cget("text"),"样本不足")
+                    import time
+                    now=time.time()
+                    panel.render({"events":[dict(id=str(i),kind="automatic",status="confirmed",
+                                        completed_at=now-i*86400) for i in (2,5,8)]})
+                    self.assertEqual(panel.spacing_value.cget("text"),"约 3 天")
+                    self.assertIn("2 段间隔",panel.spacing_context.cget("text"))
+                    panel.render({"events":[{"date_label":today.isoformat(),"kind":"automatic",
+                                             "status":"confirmed","source_name":"CodexRadar"}]})
                     self.assertEqual("normal",str(panel.link.cget("state")))
                     old_month=(panel.year,panel.month)
                     panel._move(-1)

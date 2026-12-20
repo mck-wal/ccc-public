@@ -255,19 +255,27 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute("""select state,kind from jobs
                 where hidden_at=0 and state in ('wait','pause','check','sending','running')""")]
-    def jobs(self):
+    def jobs(self, *, display=False):
+        # Presentation metadata is opt-in: dispatch never depends on UI estimates.
+        extra = (""", w.original quota_due, w.earliest quota_earliest,
+              case when jobs.state in ('running','done') and jobs.submission='accepted' then
+                (select h.ts from job_timeline h where h.job=jobs.id and h.state='running'
+                 and h.seq>coalesce((select max(b.seq) from job_timeline b where b.job=jobs.id
+                                     and b.state in ('wait','sending')),0)
+                 order by h.seq limit 1) end accepted_at""" if display else "")
+        join = " left join quota_waits w on w.job=jobs.id " if display else ""
         with self.lock:
-            return [dict(r) for r in self.db.execute("""select jobs.*,coalesce(d.parent,0) parent_id,
+            return [dict(r) for r in self.db.execute(f"""select jobs.*,coalesce(d.parent,0) parent_id,
                 coalesce(s.pattern,'') pattern,coalesce(s.anchor,0) anchor,coalesce(t.expires,0) deadline,
                 coalesce(c.remaining,0) remaining,coalesce(g.parent,0) review_parent,
                 coalesce(a.section_id,'') section_id,
-                r.window reset_window,r.anchor reset_anchor,r.observed reset_observed
+                r.window reset_window,r.anchor reset_anchor,r.observed reset_observed {extra}
                 from jobs left join dependencies d on jobs.id=d.child left join schedules s on jobs.id=s.job
                 left join deadlines t on t.job=jobs.id
                 left join series_caps c on c.job=s.job
                 left join step_review g on g.child=jobs.id
                 left join appointment_sections a on a.job=jobs.id
-                left join reset_appointments r on r.job=jobs.id
+                left join reset_appointments r on r.job=jobs.id {join}
                 where jobs.hidden_at=0
                 order by priority,pos,id""")]
     def hold_reason(self,j,rows=None,q=None):

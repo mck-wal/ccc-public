@@ -8,6 +8,7 @@ from time import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from .store import DEFAULT, STATES
+from .task_clock import clock_config, start_label
 from .task_display import EXTERNAL_HANDOFF_LABEL, task_columns, task_state_label, resume_explanation
 from . import appointment
 from .dialog_position import show_centered
@@ -149,6 +150,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     settings_group=tabs.page("设置",True)
     usage,projects,contexts,following=[tabs.subpage(more,n) for n in ("统计与导出","项目","上下文","跟踪")]
     settings_page,template,wrap=[tabs.subpage(settings_group,n) for n in ("常规","继续原会话的提示词","低额度收尾提醒")]
+    from . import release_update_ui
+    release_update_ui.build(tabs.subpage(settings_group,"关于与更新"))
     settings_view=tk.Canvas(settings_page,bg=PANEL,highlightthickness=0,bd=0)
     settings_scroll=ttk.Scrollbar(settings_page,orient="vertical",command=settings_view.yview)
     settings_page.rowconfigure(0,weight=1)
@@ -659,6 +662,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         if op=="details":
             end=stamp(row["deadline"]) if row["deadline"] else "不限"
             summary=f"会话  {row['thread_id'] or '待创建'}\n目录  {row['cwd']}\n模型  {appointment.model_label(row)} · {row['effort'] or '默认强度'}\n最迟提交  {end}\n{row['note']}"
+            history=store.timeline(jid)
+            if history and len(history)<100 and history[-1]["state"]==STATES["wait"] and not history[-1]["note"]:
+                summary+=f"\n登记时间  {stamp(history[-1]['ts'])}"
             explanation=resume_explanation(row["note"])
             if explanation:
                 summary+="\n\n"+explanation
@@ -1013,13 +1019,16 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     button(bottom,"退出程序",quit_app,style="Danger.TButton").pack(side="left",padx=10)
     previous=[None,None]
     def refresh_tasks():
-        rows=store.jobs()
+        rows=store.jobs(display=True)
+        cfg=clock_config(store)
+        clock_now=time()
+        timings={r["id"]:start_label(r,cfg,now=clock_now) for r in rows}
         query=search_var.get().strip().casefold()
         selected_state=status_var.get()
         view=(rows,query,selected_state,folder_var.get(),store.get("skip_models"),store.get("skip_threads"),
               store.get("only_listed"),store.get("allow_threads"),store.get("retry_limit"),
               store.get("network"),store.get("recovery"),store.get("queue"),store.get("paused"),
-              store.get("reserves"),store.get("last_probe"),tuple(j["due"]>time() for j in rows))
+              store.get("reserves"),store.get("last_probe"),timings)
         if view==previous[0]:
             return
         previous[0]=view
@@ -1058,12 +1067,10 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                           "请在概览开启「额度恢复后继续原会话」" if j["kind"]=="resume" and not j.get("followup_due") else "请在概览开启「自动执行已预约的对话」")
                 elif reason:=store.hold_reason(j,by_id):
                     note=reason
-                elif j["due"]>time():
-                    note=stamp(j["due"])+" 复核 · "+(note or "等待执行")
-                elif store.get("quota").get("state")=="blocked":
-                    note="额度不足，已排队等待恢复"
-                elif not note:
-                    note="等待调度检查"
+                else:
+                    note=timings[j["id"]] or note or "等待调度检查"
+            elif timings[j["id"]]:
+                note=timings[j["id"]]+(" · "+note if note else "")
             if j["deadline"] and j["state"] in ("wait","pause"):
                 note="最迟 "+stamp(j["deadline"],seconds=False)+" · "+note
             kind=task_kind(j)
