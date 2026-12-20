@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from time import time
@@ -11,6 +12,45 @@ from .wheel_guard import register_scroll_area
 from .dashboard import PANEL, LINE, INK, SOFT, BLUE, GREEN, GOLD, FONT
 from .clock_ui import format_ts, localize_dated_text
 from .hover_help import help_badge
+
+
+# Scope deliberately stays visual: family/source names never alter a model ID,
+# usage measure, or accounting source. A stable group gets the same palette.
+_TABLE_TONES = {
+    "plain": ("#dce6ed", "#1b222a"),
+    "stripe": ("#dce6ed", "#202934"),
+    "astra": ("#b9d9ff", "#223449"),
+    "sol": ("#aee5da", "#203a39"),
+    "luna": ("#e0d1ff", "#362c48"),
+    "web": ("#f2d4ad", "#3b2f2a"),
+    "other": ("#d6e2ed", "#27323d"),
+    "done": ("#aee8bc", "#263929"),
+    "active": ("#b9d9ff", "#223449"),
+    "failed": ("#ffbfc8", "#422a32"),
+    "interrupted": ("#ffdbab", "#402f24"),
+    "attention": ("#e6d0ff", "#3a2f49"),
+}
+_ROLE_TONE = {
+    "普通对话": "plain", "Web 工作对话": "web",
+    "原生子代理": "luna", "代理创建的对话": "sol", "CCC 托管": "active",
+}
+_TURN_TONE = {"completed": "done", "failed": "failed", "aborted": "interrupted"}
+_RECOVERY_TONE = {
+    "轮次结束": "active", "已启动": "active", "再次中断": "interrupted",
+    "重试暂停": "interrupted", "停止": "interrupted", "发送前阻断": "failed",
+    "提交未确认": "attention", "需核对": "attention",
+}
+
+
+def _model_group(model):
+    model = str(model).strip().casefold()
+    if model.startswith("chatgpt-web/"):
+        return "Web 模型", "web"
+    family = re.search(r"(?:^|[-_])(astra|sol|luna)(?:$|[-_])", model)
+    if model.startswith("gpt-") and family:
+        key = family[1]
+        return key.title(), key
+    return ("其他 GPT", "other") if model.startswith("gpt-") else ("其他 / 未标注", "other")
 
 
 def elapsed(ms):
@@ -134,35 +174,101 @@ def build(parent, store, wake=lambda:None):
 
     box = ttk.Frame(page)
     box.pack(fill="both", expand=True, padx=12, pady=(0,6))
-    cols = ("ts", "title", "model", "input", "cached", "output", "reasoning", "total","duration","first","usage_status")
-    heads = ("记录时间", "轮次", "模型", "输入", "其中缓存", "输出", "其中推理", "总量","耗时","首个 Token","轮次状态")
-    widths = (175, 145, 140, 80, 80, 80, 80, 80, 90, 90, 85)
+    cols = ("ts","title","model","input","cached","output","reasoning","total","duration","first","usage_status","family")
+    heads = ("记录时间","对话","模型","输入","其中缓存","输出","其中推理","总量","耗时","首个 Token","轮次状态","类别")
+    base_widths = (175,225,240,85,88,82,88,91,90,95,102,110)
     column_anchors = {
         "ts": "w", "title": "w", "model": "w",
         "input": "e", "cached": "e", "output": "e", "reasoning": "e", "total": "e",
-        "duration": "w", "first": "w", "usage_status": "w",
+        "duration": "e", "first": "e", "usage_status": "w", "family": "w",
     }
     tree = ttk.Treeview(box, columns=cols, show="headings", height=5)
+    for tone,(foreground,background) in _TABLE_TONES.items():
+        tree.tag_configure("usage-"+tone,foreground=foreground,background=background)
     register_scroll_area(options, tree, enabled=tree.winfo_ismapped)
     exact_values = {}
+    identities = {}
+    scale = max(1,float(tree.winfo_fpixels("1i"))/96)
+    layout_kind = None
+    inspector=tk.Label(page,bg="#202c38",fg="#dce6ed",font=(FONT,9),
+                       anchor="w",justify="left",padx=9,pady=4)
+
+    def show_selected_model(_event=None):
+        selected=tree.selection()
+        fields=dict(identities.get(selected[0],())) if selected else {}
+        model=fields.get("完整模型 ID")
+        if not model:
+            inspector.pack_forget()
+            return
+        inspector.configure(text="完整模型 ID   "+model,
+                            wraplength=max(100,page.winfo_width()-42))
+        if not inspector.winfo_manager():
+            inspector.pack(side="bottom",fill="x",padx=12,pady=(0,6),before=box)
+
+    tree.bind("<<TreeviewSelect>>",show_selected_model,add="+")
+    page.bind("<Configure>",show_selected_model,add="+")
 
     def show_exact_tokens(event):
-        if tree.identify_region(event.x, event.y) != "cell":
-            return
-        details = exact_values.get(tree.identify_row(event.y))
-        if details:
-            messagebox.showinfo(
-                "精确 Token 数量",
-                "\n".join(f"{label}  {value:,}" if value is not None else f"{label}  —"
-                         for label, value in details.items()),
-                parent=page,
-            )
-
+        if getattr(event,"keysym","")=="Return":
+            iid=tree.focus() or next(iter(tree.selection()),"")
+        else:
+            if tree.identify_region(event.x,event.y)!="cell":
+                return
+            iid=tree.identify_row(event.y)
+        details=exact_values.get(iid)
+        if details is not None:
+            fields=[f"{label}  {value}" for label,value in identities.get(iid,()) if value]
+            fields.extend(f"{label}  {value:,}" if value is not None else f"{label}  —"
+                          for label,value in details.items())
+            messagebox.showinfo("用量明细", "\n".join(fields), parent=page)
+        return "break"
     tree.bind("<Double-1>", show_exact_tokens)
-    for col, head, width in zip(cols, heads, widths):
-        anchor = column_anchors[col]
-        tree.heading(col, text=head, anchor=anchor)
-        tree.column(col, width=width, minwidth=65, anchor=anchor)
+    tree.bind("<Return>", show_exact_tokens)
+
+    def layout(kind):
+        nonlocal layout_kind
+        if layout_kind == kind:
+            return
+        layout_kind = kind
+        order = ("title","model","total","input","cached","output","reasoning")
+        names,anchors,widths = dict(zip(cols,heads)),dict(column_anchors),dict(zip(cols,base_widths))
+        flexible = {"title"}
+        minima = {"title":185,"model":60}
+        if kind == "model":
+            # Keep identity/classification and headline total in the first columns.
+            order = ("title","family","model","total","input","cached","output","reasoning")
+            names["title"]="模型 ID"
+            widths.update(title=280,family=96)
+            minima["title"]=215
+        elif kind == "raw":
+            order = ("ts","usage_status","title","model","total","input","cached","output","reasoning","duration","first")
+            flexible.add("model")
+            minima["model"]=202
+        elif kind == "hour":
+            order = cols[:8]
+            names.update(zip(order,("本地时间","五小时剩余","每周剩余","采样数","轮次数","总 Token","平均耗时","平均首字")))
+            anchors.update({c:"e" for c in order[1:]})
+            widths.update(ts=170,title=118,model=104)
+            minima.update(title=96,model=86)
+            flexible={"ts"}
+        elif kind == "recovery":
+            order=("title","input")
+            names.update(title="最近状态",input="续作次数")
+            widths.update(title=318,input=110)
+        else:
+            names["title"]=mode.get()
+        if kind in ("model","thread","role","day"):
+            names["model"], anchors["model"], widths["model"]="轮次","e",60
+        tree.configure(displaycolumns=order)
+        for col in order:
+            anchor=anchors[col]
+            tree.heading(col,text=names[col],anchor=anchor)
+            tree.column(col,width=round(widths[col]*scale),minwidth=round(minima.get(col,66)*scale),
+                        anchor=anchor,stretch=col in flexible)
+
+    def put(iid,values,index,tone=None):
+        tree.insert("","end",iid=iid,values=values,
+                    tags=("usage-"+(tone or ("stripe" if index%2 else "plain")),))
     ybar = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
     xbar = ttk.Scrollbar(box, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
@@ -203,12 +309,15 @@ def build(parent, store, wake=lambda:None):
                 tree.selection_set(*keep)
             if old_focus and tree.exists(old_focus):
                 tree.focus(old_focus)
+            show_selected_model()
         previous=key
         rows=_filter_date_bounds(store.usage_rows(since),since,until) if kind not in ("limits","recovery") else []
         history=_filter_date_bounds(store.history(since),since,until) if kind in ("limits","hour") else []
         stats=store.recoveries(since) if kind=="recovery" else {}
         if kind in ("limits","tokens"):
             exact_values.clear()
+            identities.clear()
+            show_selected_model()
             box.pack_forget()
             chart.pack(fill="both",expand=True)
             if kind=="limits":
@@ -233,24 +342,19 @@ def build(parent, store, wake=lambda:None):
             box.pack(fill="both",expand=True,padx=12,pady=(0,6))
         tree.delete(*tree.get_children())
         exact_values.clear()
+        identities.clear()
+        layout(kind)
         if kind=="hour":
             groups=hours(rows,history)
             metrics(("总 Token",compact(sum(r["total"] for r in rows)) if rows else "—"),("记录小时",len(groups)),("有用量记录的轮次",len(rows)),("额度采样",len(history)))
             summary.set("逐小时明细 · 本地时间" if groups else "本时段暂无小时记录，可切换范围或补录")
             status.set("额度为全账户在该小时内首末样本的剩余量。双击行可查看精确 Token 数。")
-            tree.configure(displaycolumns=cols[:8])
-            hour_anchors = {
-                "ts": "w", "title": "e", "model": "e", "input": "e",
-                "cached": "e", "output": "e", "reasoning": "w", "total": "w",
-            }
-            for c,h in zip(cols,("本地时间","五小时剩余","每周剩余","采样数","轮次数","总 Token","平均耗时","平均首字")):
-                anchor = hour_anchors[c]
-                tree.heading(c,text=h,anchor=anchor)
-                tree.column(c,anchor=anchor)
-            for r in groups:
+            for index,r in enumerate(groups):
                 iid=f"hour_{r['label']}"
-                tree.insert("", "end", iid=iid, values=(localize_dated_text(r["label"]),r["five"],r["week"],r["samples"],r["count"],
-                    compact(r["total"]) if r["count"] else "—",elapsed(r["duration_ms"]),elapsed(r["first_ms"])))
+                stamp=localize_dated_text(r["label"])
+                put(iid,(stamp,r["five"],r["week"],r["samples"],r["count"],
+                    compact(r["total"]) if r["count"] else "—",elapsed(r["duration_ms"]),elapsed(r["first_ms"])),index)
+                identities[iid]=(("本地时间",stamp),)
                 exact_values[iid] = {"总 Token": r["total"] if r["count"] else None}
             restore_view()
             return
@@ -261,13 +365,8 @@ def build(parent, store, wake=lambda:None):
             metrics(("启动确认率",rate if total else "—"),("确认启动",started),("续作记录",total),("轮次结束",stats.get("轮次结束",0)))
             summary.set("续作状态分布" if total else "本时段暂无续作记录")
             status.set("只统计原会话续作提交。轮次结束不代表原任务已经验收。")
-            tree.configure(displaycolumns=("title","input"))
-            tree.heading("title",text="最近状态",anchor="w")
-            tree.column("title",anchor="w")
-            tree.heading("input",text="续作次数",anchor="e")
-            tree.column("input",anchor="e")
-            for name,n in stats.items():
-                tree.insert("","end",iid="outcome_"+name,values=("",name,"",n))
+            for index,(name,n) in enumerate(stats.items()):
+                put("outcome_"+name,("",name,"",n),index,_RECOVERY_TONE.get(name))
             restore_view()
             return
         keys = ("input", "cached", "output", "reasoning", "total")
@@ -275,23 +374,22 @@ def build(parent, store, wake=lambda:None):
         fmt = compact
         metrics(("总 Token",fmt(sums["total"]) if rows else "—"),("其中缓存输入",fmt(sums["cached"]) if rows else "—"),
                 ("输出 Token",fmt(sums["output"]) if rows else "—"),("有用量记录的轮次",len(rows)))
-        summary.set(f"{mode.get()} · 双击数据行可查看精确值" if rows else "本时段暂无可核对的用量记录，可切换范围或补录")
+        if rows:
+            subject="按模型类别着色" if kind=="model" else mode.get()
+            info="完整 ID 和精确值" if kind in ("model","raw") else "精确值"
+            summary.set(f"{subject} · 双击数据行或按 Enter 查看{info}")
+        else:
+            summary.set("本时段暂无可核对的用量记录，可切换范围或补录")
         status.set("含失败或中断时已经记录的 Token；缓存属于输入，推理属于输出，不重复计算。空白表示暂无记录，可点击「补录本时段」。")
-        tree.configure(displaycolumns=cols if kind=="raw" else cols[1:8])
-        for c,h in zip(cols,heads):
-            anchor = column_anchors[c]
-            tree.heading(c,text=h,anchor=anchor)
-            tree.column(c,anchor=anchor)
         if kind!="raw":
-            tree.heading("title",text=mode.get())
-            tree.heading("model",text="轮次",anchor="e")
-            tree.column("model",anchor="e")
             labels={}
-            for r in summarize(rows,kind):
+            for index,r in enumerate(summarize(rows,kind)):
                 label=r["label"]
                 labels[label]=labels.get(label,0)+1
                 iid=f"summary_{labels[label]}:{label}"
-                tree.insert("", "end", iid=iid, values=("",r["label"],r["count"],*(fmt(r[k]) for k in keys)))
+                family,tone=_model_group(label) if kind=="model" else ("",_ROLE_TONE.get(label) if kind=="role" else None)
+                put(iid,("",label,r["count"],*(fmt(r[k]) for k in keys),"","","",family),index,tone)
+                identities[iid]=(("完整模型 ID",label),("类别",family)) if kind=="model" else ((mode.get(),label),)
                 exact_values[iid] = {label: r[key] for key,label in zip(
                     keys,("输入 Token","缓存 Token","输出 Token","推理 Token","总 Token"))}
             restore_view()
@@ -302,8 +400,11 @@ def build(parent, store, wake=lambda:None):
             except (ValueError, TypeError, OSError, OverflowError):
                 stamp = "—"
             iid=f"turn_{r.get('turn') or index}"
-            tree.insert("", "end", iid=iid, values=(stamp, r.get("title", ""), r.get("model", ""),
-                *(fmt(int(r.get(k) or 0)) for k in keys),elapsed(r.get("duration_ms")),elapsed(r.get("first_ms")),usage_status_label(r)))
+            title,model,state=r.get("title",""),r.get("model",""),usage_status_label(r)
+            put(iid,(stamp,title,model,*(fmt(int(r.get(k) or 0)) for k in keys),
+                elapsed(r.get("duration_ms")),elapsed(r.get("first_ms")),state),index,
+                _TURN_TONE.get(r.get("usage_status")))
+            identities[iid]=(("对话",title),("完整模型 ID",model),("轮次状态",state))
             exact_values[iid] = {label: int(r.get(key) or 0) for key,label in zip(
                 keys,("输入 Token","缓存 Token","输出 Token","推理 Token","总 Token"))}
         restore_view()

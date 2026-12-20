@@ -49,3 +49,23 @@ def buttons(style,scale,fg,focus):
                     foreground=fg,bordercolor="#465360",borderwidth=1)
     style.map("TMenubutton",background=[("disabled","#1e252b"),("pressed","#3b4e60"),("active","#394a59")],
               foreground=[("disabled","#85919a")],bordercolor=[("focus",focus)])
+
+
+# Preferred semantic colors for dark-theme tables outside the task center.
+AUX_TABLE_TONES = {
+    "neutral": ("#d3dde7", "#181e25", "#1c242d"),
+    "active": ("#b8d9ff", "#1d3043", "#243850"),
+    "attention": ("#ffdc9c", "#352b21", "#3d3024"),
+    "done": ("#a5e4c6", "#1d3028", "#244036"),
+    "error": ("#ffb8c3", "#38262e", "#402932"),
+}
+
+
+def install_aux_table_colors(tree):
+    for tone,(fg,even,odd) in AUX_TABLE_TONES.items():
+        for index,bg in enumerate((even,odd)):
+            tree.tag_configure(aux_table_tag(tone,index),foreground=fg,background=bg)
+
+
+def aux_table_tag(tone,index):
+    return f"aux-{tone}-{index%2}"

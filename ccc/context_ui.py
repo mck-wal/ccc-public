@@ -1,7 +1,7 @@
-from datetime import datetime
-from .clock_ui import format_dt, format_ts
+from .clock_ui import format_ts
 from tkinter import messagebox, ttk
 from .token_display import compact, compact_with_exact
+from .ui_style import aux_table_tag, install_aux_table_colors
 
 
 def build(parent, store, open_note):
@@ -13,22 +13,25 @@ def build(parent, store, open_note):
     hint.bind("<Configure>",lambda event:hint.configure(wraplength=max(80,event.width-8)))
     body = ttk.Frame(frame)
     body.pack(fill="both", expand=True)
-    columns = ("title", "model", "usage", "compactions", "time")
-    table = ttk.Treeview(body, columns=columns, show="headings", height=5,
-                         selectmode="browse")
-    for key, title, width, minimum in zip(
-        columns, ("会话", "模型", "估计占比 / Token", "近期压缩次数", "观测时间"),
-        (230, 135, 195, 105, 150), (90, 80, 150, 95, 130),
+    columns = ("title", "model", "ratio", "used", "capacity", "compactions", "time")
+    table = ttk.Treeview(body,columns=columns,show="headings",height=5,selectmode="browse")
+    install_aux_table_colors(table)
+    for key,title,width,minimum in zip(
+        columns,("\u4f1a\u8bdd", "\u6a21\u578b", "\u4f30\u8ba1\u5360\u6bd4", "\u5df2\u7528 Token",
+                 "\u7a97\u53e3\u4e0a\u9650", "\u8fd1\u671f\u538b\u7f29", "\u89c2\u6d4b\u65f6\u95f4"),
+        (210,145,84,105,105,80,165),(85,95,80,92,92,74,142),
     ):
-        anchor = "e" if key in ("usage", "compactions") else "w"
-        table.heading(key, text=title, anchor=anchor)
-        table.column(key, width=width, minwidth=minimum, stretch=key == "title",
-                     anchor=anchor)
-    scrollbar = ttk.Scrollbar(body, orient="vertical", command=table.yview)
-    table.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    table.pack(side="left", fill="both", expand=True)
-    table.tag_configure("warning", foreground="#9C3500", background="#FFF0DC")
+        anchor = "w" if key in ("title","model","time") else "center" if key=="compactions" else "e"
+        table.heading(key,text=title,anchor=anchor)
+        table.column(key,width=width,minwidth=minimum,stretch=key=="title",anchor=anchor)
+    vertical=ttk.Scrollbar(body,orient="vertical",command=table.yview)
+    horizontal=ttk.Scrollbar(body,orient="horizontal",command=table.xview)
+    table.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
+    table.grid(row=0,column=0,sticky="nsew")
+    vertical.grid(row=0,column=1,sticky="ns")
+    horizontal.grid(row=1,column=0,sticky="ew")
+    body.rowconfigure(0,weight=1)
+    body.columnconfigure(0,weight=1)
     rows = {}
     previous = None
 
@@ -40,10 +43,10 @@ def build(parent, store, open_note):
         previous = data
         selected = table.selection()
         focused = table.focus()
-        top = table.yview()[0]
+        left,top = table.xview()[0],table.yview()[0]
         rows.clear()
         table.delete(*table.get_children())
-        for row in data:
+        for index,row in enumerate(data):
             key = str(row["thread_id"])
             rows[key] = row
             used, window = row["used"], row["window"]
@@ -51,13 +54,13 @@ def build(parent, store, open_note):
             tokens = compact(used)
             capacity = compact(window)
             usage = f'{ratio:.1%}' if ratio is not None else "未知"
-            usage += f' / {tokens}/{capacity}'
             count = f'{"≥" if row["truncated"] else ""}{row["compactions"]}'
             ts = row["ts"]
             stamp = format_ts(ts,"%Y-%m-%d %H:%M:%S") if ts is not None else "—"
-            table.insert("", "end", iid=key, values=(
-                row["title"] or key, row["model"] or "—", usage, count, stamp),
-                tags=("warning",) if ratio is not None and ratio >= 0.8 else ())
+            tone="attention" if ratio is not None and ratio >= 0.8 else "neutral"
+            table.insert("","end",iid=key,values=(row["title"] or key,row["model"] or "\u2014",
+                         usage,tokens,capacity,count,stamp),tags=(aux_table_tag(tone,index),))
+        table.xview_moveto(left)
         table.yview_moveto(top)
         if selected and table.exists(selected[0]):
             table.selection_set(selected[0])
@@ -71,7 +74,7 @@ def build(parent, store, open_note):
                 open_note(row)
 
     def on_exact_double_click(event):
-        if table.identify_region(event.x, event.y) != "cell" or table.identify_column(event.x) != "#3":
+        if table.identify_region(event.x, event.y) != "cell" or table.identify_column(event.x) not in ("#3","#4","#5"):
             return
         row = rows.get(table.identify_row(event.y))
         if row is None:

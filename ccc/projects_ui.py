@@ -1,5 +1,6 @@
 """Project group overview for the existing ttk parent page."""
 from tkinter import ttk
+from .ui_style import aux_table_tag, install_aux_table_colors
 
 
 def build(parent, store, select_folder):
@@ -25,6 +26,7 @@ def build(parent, store, select_folder):
         body, columns=[key for key, _, _ in columns],
         show="headings", selectmode="browse", height=6,
     )
+    install_aux_table_colors(tree)
     scrollbar = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=scrollbar.set)
     tree.pack(side="left", fill="both", expand=True)
@@ -80,8 +82,13 @@ def build(parent, store, select_folder):
         if rows:
             tree.delete(*rows)
         folders.clear()
-        for folder in sorted(groups, key=lambda value: (bool(value), value.casefold(), value)):
-            row = tree.insert("", "end", iid="folder:"+folder, values=(folder or "未分组", *groups[folder]))
+        for index,folder in enumerate(sorted(groups,key=lambda value:(bool(value),value.casefold(),value))):
+            counts=groups[folder]
+            tone=("attention" if counts[4] else "active" if counts[1] else
+                  "done" if counts[0] and counts[0]==counts[5] else "neutral")
+            row=tree.insert("", "end", iid="folder:"+folder,
+                            values=(folder or "\u672a\u5206\u7ec4", *counts),
+                            tags=(aux_table_tag(tone,index),))
             folders[row] = folder
             if previous == folder:
                 tree.selection_set(row)

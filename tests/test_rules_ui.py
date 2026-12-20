@@ -105,6 +105,24 @@ class RulesUiTests(unittest.TestCase):
         finally:
             picker.frame.destroy()
 
+    def test_date_survives_when_the_model_loses_its_space(self):
+        candidate={"id":ID1,"title":"Long session title for this fixture",
+                   "model":"gpt-6.3-astra-with-a-very-long-model-id","ts":1700000100}
+        picker=_RulePicker(self.window,kind="session",candidates=[candidate],selected=[],label="Fixture")
+        class WideFont:
+            @staticmethod
+            def measure(text):
+                return 10*len(text)
+        picker._label_font=WideFont()
+        try:
+            label=picker._label(ID1,pixel_width=280)
+            self.assertIn(datetime.fromtimestamp(candidate["ts"]).strftime("%m-%d"),label)
+            self.assertTrue(label.endswith(ID1[-8:]))
+            self.assertIn("\u2026",label)
+            self.assertLessEqual(picker._label_font.measure(label),258)
+        finally:
+            picker.frame.destroy()
+
     def test_search_and_paste_fields_show_clear_prompts(self):
         notebook = next(w for w in self.window.winfo_children() if isinstance(w, ttk.Notebook))
         sessions = notebook.nametowidget(notebook.tabs()[0])

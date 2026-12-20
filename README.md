@@ -2,11 +2,11 @@
 
 **在 Windows 上集中管理 Codex：看额度、排任务、跟踪续作和 Token 用量。**
 
-[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.21) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
+[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.22) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
 
 ## 下载后怎么用？
 
-在 Releases 下载 **CCC-0.52.21-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
+在 Releases 下载 **CCC-0.52.22-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
 
 ## 主要功能
 
@@ -19,6 +19,13 @@
 | **重置雷达** | 用月历区分已记录的重置、公告和第三方预测，合并同一事件的多个来源。预测不等于官方承诺或本机到账。[数据来源及说明](docs/reset-radar.md) |
 | **Token 统计与导出** | 按日期、模型、来源或会话查看本机可核实的轮次；区分普通输入、缓存输入和输出，支持补录、每日图表和 CSV。API 参考价格是估算，不是订阅账单。 |
 | **项目和日常管理** | 支持项目分组、交接笔记和周期预约。可托盘运行、定时暂停调度、查看失败日志并备份本地任务库。 |
+
+## 0.52.22 · 用量、费用与工具页易读性
+
+- 「统计与导出」区分模型类别及状态，总量列优先，保留完整模型 ID 与精确数值。
+- 「Token 类型构成」把标题和数值放在同一小卡内；每日用量仍固定显示，固定标签之间预留空隙。
+- 「费用明细」分开显示参考总价、覆盖情况、按模型金额与单价；不会把 API 估算当成账单。费用和 Token 计算口径不变。
+- 工具页的项目、上下文和跟踪表改善颜色与对齐；上下文的估计占比、已用 Token 和窗口上限各自成列；会话选择列表在窄窗优先保留完整日期与短 ID。
 
 ## 0.52.21 · 任务中心与运行状态
 

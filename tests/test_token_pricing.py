@@ -92,11 +92,14 @@ class PricingTest(unittest.TestCase):
             for w in widget.winfo_children():
                 yield w
                 yield from walk(w)
-        dialogs = [w for w in walk(root) if isinstance(w,tk.Text)]
-        result = next(w.get("1.0", "end") for w in dialogs if "计价依据" in w.get("1.0", "end"))
-        self.assertIn("chatgpt-web/gpt-6.2-sol", result)
-        self.assertIn("借用 gpt-6.2-sol", result)
-        self.assertIn("不是实付账单", result)
+        win = next(w for w in walk(root) if isinstance(w, tk.Toplevel) and hasattr(w, "_price_details"))
+        view = win._price_details
+        self.assertEqual(tuple(view.tree.item("0", "values")), (y["model"], "US$0.25", "1 / 1 轮"))
+        self.assertIn("不是实际账单", " ".join(w["text"] for w in walk(win) if isinstance(w,tk.Label)))
+        view.inspect.invoke()
+        visible = "\n".join(w["text"] for w in walk(view.selected_body) if isinstance(w,tk.Label))
+        self.assertIn("借用 gpt-6.2-sol", visible)
+        self.assertIn("US$2 / 百万 Token", visible)
 
     def test_price_dialog_wheel_does_not_scroll_underlying_page(self):
         from types import SimpleNamespace
@@ -106,11 +109,10 @@ class PricingTest(unittest.TestCase):
         page = cards_ui._CardsPage(root, Mock())
         page.price_details_button.invoke()
         win = next(w for w in page.page.winfo_children() if isinstance(w, tk.Toplevel))
-        text = next(w for holder in win.winfo_children() for w in holder.winfo_children()
-                    if isinstance(w, tk.Text))
+        tree = win._price_details.tree
         outer = Mock(wraps=page.form_view)
         page.form_view = outer
-        for widget in (text, win, text.master):
+        for widget in (tree, win, tree.master):
             self.assertIsNone(page._mousewheel(SimpleNamespace(widget=widget, delta=-120)))
         outer.scroll_units.assert_not_called()
         self.assertEqual(page._mousewheel(SimpleNamespace(widget=page.page, delta=-120)), "break")
@@ -174,6 +176,14 @@ class ConversationPriceTests(unittest.TestCase):
         self.assertIn("整段会话 · API 参考费用  US$1.01（部分）",rendered)
         self.assertIn("筛选内 US$1.01",rendered)
         self.assertIn("已估 1/2 轮",rendered)
-        self.assertIn("基础短档：非缓存输入 US$0.60",rendered)
-        self.assertIn("无对应公开 API 价",rendered)
         self.assertIn("非实际账单",rendered)
+        from tkinter import ttk
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+        next(w for w in walk(panel) if isinstance(w,ttk.Button) and "费用明细" in w["text"]).invoke()
+        win = next(w for w in walk(panel) if isinstance(w,tk.Toplevel))
+        details = "\n".join(text(win))
+        self.assertIn("按短档拆分 · 非缓存输入\nUS$0.60",details)
+        self.assertIn("无对应公开 API 价",details)

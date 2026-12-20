@@ -705,63 +705,8 @@ class _CardsPage:
         layout()
 
     def _show_prices(self):
-        from .dialog_position import show_centered
-        win = tk.Toplevel(self.page)
-        win.withdraw()
-        host = self.page.winfo_toplevel()
-        win.transient(host)
-        win.title("费用明细 · 当前筛选")
-        win.configure(bg=CARD)
-        holder = tk.Frame(win, bg=CARD, padx=12, pady=12)
-        holder.pack(fill="both", expand=True)
-        view = tk.Text(holder, wrap="word", padx=10, pady=8, borderwidth=0,
-                       background=CARD, foreground=FG, font=(FONT, 10))
-        scrollbar = ttk.Scrollbar(holder, orient="vertical", command=view.yview)
-        scrollbar.pack(side="right", fill="y")
-        view.configure(yscrollcommand=scrollbar.set)
-        view.pack(side="left", fill="both", expand=True)
-        current, models, reasons = self.price_report
-        lines = [
-            "这是按 API 价折算的参考费用，不是实付账单。",
-            "",
-            "当前筛选 · API 参考总价  " + current.label,
-            "仅算确定为短档的轮次  " + current.exact_tier,
-            f"其中 {current.reference_turns:,} 轮 Web 用量借用对应 API 模型的单价。",
-            f"可定档 {current.known-current.uncertain_turns:,} 轮；跨档待定 {current.uncertain_turns:,} 轮；"
-            f"不支持或分项异常 {current.seen-current.known:,} 轮。",
-            f"已估 {current.known:,}/{current.seen:,} 轮 · "
-            f"已估 Token {_format_count(current.known_tokens)} / {_format_count(current.tokens)}",
-            "", "按模型 · 已估轮次 / 当前筛选轮次",
-        ]
-        for model, part in sorted(models.items(), key=lambda x: (-x[1].nano, x[0])):
-            lines.append(f"{model}    {part.label}    {part.known:,}/{part.seen:,} 轮"
-                         + (f"（其中跨档待定 {part.uncertain_turns:,} 轮）" if part.uncertain_turns else ""))
-            reference = pricing.reference_model(model)
-            if reference in pricing.RATES:
-                if reference != model:
-                    lines.append(f"    Web 参考单价：借用 {reference}（不是 Web 实付）")
-                price = " / ".join(f"${n / 1000:g}" for n in pricing.RATES[reference])
-                lines.append(f"    每百万 Token，短档非缓存输入 / 缓存读取 / 输出：{price}")
-        if reasons:
-            lines += ["", "未计入：" + "；".join(f"{k}（{v:,} 轮）" for k,v in sorted(reasons.items()))]
-        lines += [
-            "", "计价依据",
-            f"美元（USD），按 {pricing.AS_OF} OpenAI Standard 文本 API 公开价格重估所选历史，不是实付账单。",
-            "非缓存输入 = 输入 − 缓存读取；缓存按读取价；推理已含在输出，不重复计价。",
-            f"按普通短档折算：非缓存输入 {pricing.usd(current.non_cached)}，"
-            f"缓存读取 {pricing.usd(current.cached)}，输出 {pricing.usd(current.output)}。"
-            if current.known else "当前筛选没有可估价的轮次。",
-            "单次请求输入（含缓存）超过 27.2 万才跨档。CCC 只有整轮合计，无法将多次请求拆开；"
-            "这类轮次计入总价区间，分别按短档与长档估算。",
-            "仅估算可核实的模型与分项。未映射的 Web/本地模型不套用相似名称。"
-            "不含缓存写入附加费、非标准速度、工具、税费或优惠。未提供实际扣款金额。",
-            pricing.SOURCE,
-        ]
-        view.insert("end", "\n".join(lines))
-        view.configure(state="disabled")
-        ttk.Button(win, text="关闭", command=win.destroy).pack(side="bottom",before=holder,pady=(0, 10))
-        win.bind("<Escape>", lambda _event: win.destroy())
-        show_centered(win, host, (640, 430))
+        from .price_details_ui import open_price_details
+        return open_price_details(self.page, self.price_report)
 
     def _make_combo(self, parent, label, variable, values, width):
         tk.Label(parent, text=label, bg=BG, fg=MUTED,
@@ -1222,25 +1167,7 @@ class _CardsPage:
             "<Configure>",
             lambda _event: self._draw_composition(self.composition_usage or totals([])),
         )
-        amount_row = tk.Frame(composition, bg=CARD)
-        amount_row.pack(fill="x", padx=10, pady=(0, 7))
-        self.composition_values = {}
-        for column, (key, label, color) in enumerate((
-            ("non_cached", "非缓存输入", ORANGE),
-            ("cached", "缓存读取", BLUE),
-            ("output", "输出", GREEN),
-        )):
-            item = tk.Frame(amount_row, bg=CARD)
-            item.pack(side="left", fill="x", expand=True)
-            tk.Label(item, text="● " + label, bg=CARD, fg=color,
-                     font=(FONT, 7), anchor="w").pack(side="left")
-            value = tk.Label(item, text="0", bg=CARD, fg=FG,
-                             font=(FONT, 8, "bold"), anchor="e")
-            value.pack(side="right", padx=(3, 10 if column < 2 else 0))
-            self.composition_values[key] = value
-            _bind_exact_tokens(value, self.page, lambda k=key, name=label: [
-                (name, (self.composition_usage or {}).get(k)),
-            ])
+        self._build_composition_amounts(composition)
 
         model_card = tk.Frame(charts, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         model_card.pack(fill="x", pady=(0, 8))
@@ -1258,6 +1185,63 @@ class _CardsPage:
         self.model_canvas.bind("<Configure>", lambda _event: self._draw_models())
         self.model_canvas.bind("<Button-1>", self._model_clicked)
         self.model_canvas.bind("<Button-3>", self._model_exact_clicked)
+
+    def _build_composition_amounts(self, parent):
+        amount_row = tk.Frame(parent, bg=CARD)
+        amount_row.pack(fill="x", padx=10, pady=(2, 9))
+        self.composition_values = {}
+        tile_bg = "#1e2429"
+        gap, inset, dot_gap = 7, 10, 4
+        tiles = []
+        for key, label, color in (
+            ("non_cached", "非缓存输入", ORANGE),
+            ("cached", "缓存读取", BLUE),
+            ("output", "输出", GREEN),
+        ):
+            tile = tk.Frame(amount_row, bg=tile_bg, padx=inset, pady=6,
+                            highlightbackground=BORDER, highlightthickness=1)
+            tile.grid_columnconfigure(1, weight=1)
+            dot = tk.Label(tile, text="●", bg=tile_bg, fg=color, font=(FONT, 7), padx=0)
+            dot.grid(row=0, column=0, sticky="w", padx=(0, dot_gap))
+            title = tk.Label(tile, text=label, bg=tile_bg, fg=MUTED,
+                             font=(FONT, 8), padx=0, anchor="w")
+            title.grid(row=0, column=1, sticky="w")
+            value = tk.Label(tile, text="0", bg=tile_bg, fg=FG,
+                             font=(FONT, 14, "bold"), padx=0, anchor="w")
+            value.grid(row=1, column=1, sticky="w", pady=(1, 0))
+            self.composition_values[key] = value
+            _bind_exact_tokens(value, self.page, lambda k=key, name=label: [
+                (name, (self.composition_usage or {}).get(k)),
+            ])
+            tiles.append((tile, dot, title, value))
+
+        active_columns = None
+
+        def layout(_event=None):
+            nonlocal active_columns
+            # Measure the actual font requests so display scaling and long
+            # numbers can reflow before the tiles crowd one another.
+            minimum = max(2 * (inset + 1) + dot_gap + dot.winfo_reqwidth()
+                          + max(title.winfo_reqwidth(), value.winfo_reqwidth())
+                          for _, dot, title, value in tiles)
+            columns = max(1, min(len(tiles), (amount_row.winfo_width() + gap) // (minimum + gap)))
+            if columns == active_columns:
+                return
+            active_columns = columns
+            for column in range(len(tiles)):
+                amount_row.grid_columnconfigure(column, weight=int(column < columns),
+                                               uniform="composition" if column < columns else "")
+            for i, (tile, _, _, _) in enumerate(tiles):
+                row, column = divmod(i, columns)
+                span = columns - column if i == len(tiles) - 1 else 1
+                tile.grid(row=row, column=column, columnspan=span, sticky="nsew",
+                          padx=(0, gap if column + span < columns else 0),
+                          pady=(0, gap if row < (len(tiles) - 1) // columns else 0))
+
+        amount_row.bind("<Configure>", layout)
+        for _, _, _, value in tiles:
+            value.bind("<Configure>", layout, add="+")
+        layout()
 
     def _build_sessions(self):
         heading = tk.Frame(self.content, bg=BG)
@@ -1865,7 +1849,10 @@ class _CardsPage:
         left, right_pad = 4, 12
         gap = font.metrics("linespace") + 2
         available_width = max(1, width - left - right_pad)
-        slot = max(font.measure(label) for label in (*amounts, *dates)) + 10
+        # Canvas text bounds include an extra pixel at either edge. Keep a
+        # readable gap after that margin, including with scaled Windows fonts.
+        label_gutter = max(14, math.ceil(font.metrics("linespace") * .8))
+        slot = max(font.measure(label) for label in (*amounts, *dates)) + label_gutter + 2
         step = max(slot, available_width / len(rows))
         virtual_width = max(width, left + right_pad + step * len(rows))
         right = virtual_width - right_pad
@@ -2360,6 +2347,7 @@ class _CardsPage:
         self._update_scrollregion()
 
     def _render_turns(self, session, detail):
+        from .price_details_ui import metric_grid
         for widget in detail.winfo_children():
             widget.destroy()
         limit = self.detail_limits.get(session["key"], DETAIL_PAGE_SIZE)
@@ -2387,21 +2375,12 @@ class _CardsPage:
             total = row.get("total")
             if total is None:
                 total = input_tokens + _number(row.get("output"))
-            detail_text = (
-                f"非缓存输入 {_format_chart_count(non_cached)}   "
-                f"缓存输入 {_format_chart_count(cached)}   "
-                f"输出 {_format_chart_count(row.get('output'))}   "
-                f"推理 {_format_chart_count(row.get('reasoning'))}   "
-                f"总量 {_format_chart_count(total)}   "
-                f"耗时 {_format_duration(row.get('duration_ms'))}   "
-                f"首 Token {_format_duration(row.get('first_ms'))}   "
-                f"API 参考费用 {pricing.summarize_prices((row,))[0].label}"
-            )
-            tk.Label(
-                line, text=detail_text, bg=BG, fg=FG,
-                wraplength=max(680, self.scroll.winfo_width() - 75),
-                justify="left", font=(FONT, 8), anchor="w",
-            ).pack(fill="x", pady=(2, 0))
+            metric_grid(line, (
+                ("非缓存输入", _format_chart_count(non_cached)), ("缓存读取", _format_chart_count(cached)),
+                ("输出", _format_chart_count(row.get("output"))), ("其中：推理", _format_chart_count(row.get("reasoning"))),
+                ("总 Token", _format_chart_count(total)), ("耗时", _format_duration(row.get("duration_ms"))),
+                ("首 Token", _format_duration(row.get("first_ms"))), ("API 参考费用", pricing.summarize_prices((row,))[0].label),
+            ))
         if len(rows) > limit:
             remaining = len(rows) - limit
             tk.Button(
@@ -2412,34 +2391,20 @@ class _CardsPage:
                 pady=5, cursor="hand2",
             ).pack(fill="x", pady=(2, 0))
 
-    def _render_conversation_cost(self,session,detail):
-        from .dialog_position import wrap_to
-        scope,(total,models,reasons),subtotal=self._price_for_conversation(session)
-        panel=tk.Frame(detail,bg=BG,padx=10,pady=8)
-        panel.pack(fill="x",pady=(0,7))
-        tk.Label(panel,text=f"{scope}  {total.label}",bg=BG,fg=FG,
-                 font=(FONT,10,"bold"),anchor="w").pack(fill="x")
-        lines=[f"已估 {total.known}/{total.seen} 轮 · 仅计本机已收录数据 · 非实际账单"]
+    def _render_conversation_cost(self, session, detail):
+        from .price_details_ui import open_price_details, line
+        scope, report, subtotal = self._price_for_conversation(session)
+        total = report[0]
+        panel = tk.Frame(detail, bg=BG, padx=10, pady=8)
+        panel.pack(fill="x", pady=(0, 7))
+        line(panel, f"{scope}  {total.label}", bold=True, size=10)
+        line(panel, f"已估 {total.known:,}/{total.seen:,} 轮 · 仅计本机已收录数据 · 非实际账单", color=MUTED)
         if subtotal is not None:
-            part=subtotal[0]
-            lines.append(f"筛选内 {part.label}（已估 {part.known}/{part.seen} 轮）")
-        if total.known:
-            lines.append(f"基础短档：非缓存输入 {pricing.usd(total.non_cached)}  ·  缓存输入 {pricing.usd(total.cached)}"
-                         f"  ·  输出 {pricing.usd(total.output)}")
-        if total.uncertain_turns:
-            lines.append(f"{total.uncertain_turns} 轮缺少单次请求分档，按短档至长档显示范围。")
-        if total.reference_turns:
-            lines.append(f"{total.reference_turns} 轮 Web 用量按对应 API 参考价折算。")
-        if reasons:
-            lines.append("未估项："+"；".join(f"{key}（{count} 轮）" for key,count in sorted(reasons.items())))
-        if len(models)>1:
-            ranked=sorted(models.items(),key=lambda pair:(-pair[1].nano,pair[0]))
-            lines.append("按模型："+"；".join(f"{model} {bucket.label}" for model,bucket in ranked[:5])
-                         +(f"；另有 {len(ranked)-5} 个模型已纳入汇总" if len(ranked)>5 else ""))
-        note=tk.Label(panel,text="\n".join(lines),bg=BG,fg=MUTED,font=(FONT,8),
-                      anchor="w",justify="left",wraplength=max(180,self.scroll.winfo_width()-105))
-        note.pack(fill="x",pady=(4,0))
-        wrap_to(note,panel,padding=20)
+            part = subtotal[0]
+            line(panel, f"筛选内 {part.label}（已估 {part.known:,}/{part.seen:,} 轮）", color=BLUE)
+        ttk.Button(panel, text="查看费用明细 ›", command=lambda: open_price_details(
+            panel, report, scope.split(" · ", 1)[0])).pack(anchor="w", pady=(3, 0))
+
 
     def _load_more_turns(self, session, detail):
         key = session["key"]

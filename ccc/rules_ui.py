@@ -90,22 +90,32 @@ class _RulePicker:
         title = str(item.get("title") or "未命名会话")
         separator = "  ·  "
 
-        def compose(include_date):
-            details = list(metadata)
-            if include_date and date:
-                details.append(date)
-            details.append(short_id)
-            tail = separator.join(details)
-            title_width = width - self._label_font.measure(separator + tail)
-            if title_width < 0:
+        def compose(details, reserve_title=False):
+            tail=separator.join(details)
+            measure=self._label_font.measure
+            if measure(tail)>width:
                 return None
-            clipped = self._ellipsize_middle(title, title_width)
+            title_width=width-measure(separator+tail)
+            if reserve_title and title_width<min(measure(title),measure("\u2026")):
+                return None
+            clipped=self._ellipsize_middle(title,max(0,title_width))
             return f"{clipped}{separator}{tail}" if clipped else tail
 
-        label = compose(True)
-        if label is None and date:
-            label = compose(False)
-        return label or short_id
+        ending=[date,short_id] if date else [short_id]
+        label=compose(metadata+ending,reserve_title=True)
+        if label is not None:
+            return label
+        # Model names can be long at high DPI. Preserve a complete date and
+        # recognizable ID before spending the entire width on the model.
+        if metadata:
+            margin=self._label_font.measure("\u2026"+separator*2+separator.join(ending))
+            budget=max(0,min(int(width*.40),width-margin))
+            model=self._ellipsize_middle(metadata[0],budget)
+            if model:
+                label=compose([model]+ending,reserve_title=True)
+                if label is not None:
+                    return label
+        return compose(ending) or short_id
 
     def _ellipsize_middle(self, text, pixel_width):
         if self._label_font.measure(text) <= pixel_width:

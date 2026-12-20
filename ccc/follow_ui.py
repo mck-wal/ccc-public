@@ -3,6 +3,7 @@ from .clock_ui import format_dt, format_ts
 from tkinter import ttk
 
 from .follow import add, remove, view
+from .ui_style import aux_table_tag, install_aux_table_colors
 
 
 def build(parent, store, wake):
@@ -13,11 +14,12 @@ def build(parent, store, wake):
     ttk.Label(bar,text="对话链接或 ID").pack(side="left",padx=(0,8))
     entry = ttk.Entry(bar)
     entry.pack(side="left", fill="x", expand=True)
-    error = ttk.Label(page, text="")
+    error = ttk.Label(page, text="", foreground="#ffb8c3")
     error.pack(fill="x", padx=8)
     body=ttk.Frame(page)
     body.pack(fill="both",expand=True,padx=8,pady=4)
     table = ttk.Treeview(body, columns=("id", "model", "state", "time"), show="headings", height=10, selectmode="browse")
+    install_aux_table_colors(table)
     for key, title, width in (("id", "对话 ID（后12位）", 150), ("model", "模型", 150), ("state", "最近记录", 300), ("time", "记录时间", 150)):
         table.heading(key, text=title, anchor="w")
         table.column(key, width=width, anchor="w")
@@ -76,10 +78,17 @@ def build(parent, store, wake):
         x,y=table.xview()[0],table.yview()[0]
         focused=table.focus()
         table.delete(*table.get_children())
-        for row in rows:
+        for index,row in enumerate(rows):
             tid, ts = str(row["tid"]), float(row.get("ts", 0) or 0)
             stamp = format_ts(ts,"%Y-%m-%d %H:%M:%S") if ts > 0 else "待核对"
-            table.insert("", "end", iid=tid, values=(tid[-12:], row.get("model", "未知"), row.get("state", ""), stamp))
+            state=row.get("state","")
+            tone=({"\u672c\u6b21\u8bfb\u53d6\u5931\u8d25":"error",
+                   "\u68c0\u6d4b\u5230\u8f6e\u6b21\u5f02\u5e38\u8bb0\u5f55":"error",
+                   "\u68c0\u6d4b\u5230\u8f6e\u6b21\u4e2d\u6b62\u8bb0\u5f55":"attention",
+                   "\u672a\u627e\u5230\u53ef\u8bfb\u53d6\u7684\u5f53\u524d\u8d26\u6237\u8bb0\u5f55":"attention",
+                   "\u68c0\u6d4b\u5230\u8f6e\u6b21\u7ed3\u675f\u8bb0\u5f55":"done"}).get(state,"neutral")
+            table.insert("", "end", iid=tid, values=(tid[-12:], row.get("model", "\u672a\u77e5"), state, stamp),
+                         tags=(aux_table_tag(tone,index),))
         if keep and table.exists(keep):
             table.selection_set(keep)
         if focused and table.exists(focused):
