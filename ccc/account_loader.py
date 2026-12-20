@@ -16,8 +16,9 @@ class AccountLoader:
     a 60-second successful-refresh cache.
     """
 
-    def __init__(self, index=None, refresh_interval=60):
+    def __init__(self, index=None, refresh_interval=60, *, remember_owners=None):
         self._index = index
+        self._remember_owners = remember_owners
         self._refresh_interval = max(0.0, float(refresh_interval))
         self._lock = threading.RLock()
         self._owners = None
@@ -75,10 +76,18 @@ class AccountLoader:
         try:
             index = self._get_index()
             try:
-                owners = self._clean_owners(index.read_owners())
+                confirmed = getattr(index, "read_confirmed_owners", None)
+                read_owners = confirmed if callable(confirmed) else index.read_owners
+                owners = self._clean_owners(read_owners())
                 owners_ok = True
             except Exception:
                 pass
+            if self._remember_owners is not None:
+                try:
+                    owners = self._clean_owners(self._remember_owners(owners if owners_ok else {}))
+                except Exception:
+                    # A failed local write must not obscure a valid native result.
+                    pass
             try:
                 extras = self._clean_extras(index.read_extras())
                 extras_ok = True
@@ -89,6 +98,17 @@ class AccountLoader:
                     if not self._closed:
                         self._owners = owners
                         self._extra_rows = extras
+                        self._version += 1
+                        self._last_success = time.monotonic()
+            elif self._remember_owners is not None and owners is not None:
+                # A missing Codex index is not proof that already verified
+                # account ownership changed. Keep the saved ledger filterable
+                # even at cold start, without guessing about anonymous extras.
+                with self._lock:
+                    if not self._closed:
+                        self._owners = owners
+                        if not owners_ok:
+                            self._extra_rows = []
                         self._version += 1
                         self._last_success = time.monotonic()
         except Exception:

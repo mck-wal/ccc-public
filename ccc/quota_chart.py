@@ -1,15 +1,20 @@
 """Local remaining-quota series. No polling or API calls from this view."""
 from bisect import bisect_left, bisect_right
-from datetime import datetime
-from .clock_ui import format_dt, format_ts
+from itertools import groupby
+from .clock_ui import format_ts
 import math
 import tkinter as tk
 from tkinter import ttk
+from tkinter import font as tkfont
 
 BG, INK, GRID, SOFT="#11151d","#eff4fc","#2b3649","#a4b2c8"
 BLUE, VIOLET, MINT="#71b4ff","#bb9bff","#56d6ae"
 FONT="Microsoft YaHei UI"
-LINES=(("week",VIOLET),("five",BLUE))
+LINES=(("five",BLUE),("week",VIOLET))
+NAMES={"five":"五小时","week":"每周"}
+WASH={"five":"#192939","week":"#272237"}
+PANEL="#161c26"
+MAX_GAP=300
 ZOOM={"6 小时":21600,"24 小时":86400,"7 天":604800,"30 天":2592000,"全部":0}
 
 
@@ -39,7 +44,7 @@ def series(rows,key):
         end=row.get(key+"_reset")
         if type(end) not in (int,float) or not math.isfinite(end):
             end=None
-        if previous is None or t-previous[0]>300:
+        if previous is None or t-previous[0]>MAX_GAP:
             segments.append([])
         else:
             last,old,limit=previous
@@ -64,75 +69,258 @@ def bounds(first,last,length,right=None):
     return end-length,end
 
 
-def thin(points,pixels):
-    # Keep local peaks and troughs so zoomed-out reset jumps stay visible.
+def thin(points,pixels,start=None,end=None):
+    """Keep both ends and extrema within each actual horizontal screen pixel."""
     if len(points)<max(100,2*pixels):
         return points
-    stride=max(2,math.ceil(len(points)/pixels))
+    start=points[0][0] if start is None else start
+    end=points[-1][0] if end is None else end
+    scale=pixels/max(1,end-start)
     out=[]
-    for i in range(0,len(points),stride):
-        block=points[i:i+stride]
+    for _,group in groupby(points,key=lambda pt:int((pt[0]-start)*scale)):
+        block=list(group)
         indices={0,len(block)-1,min(range(len(block)),key=lambda j:block[j][1]),
                  max(range(len(block)),key=lambda j:block[j][1])}
+        # Reset pairs must survive even if another extreme shares this pixel.
+        for j,(a,b) in enumerate(zip(block,block[1:])):
+            if a[0]==b[0] and a[1]!=b[1]:
+                indices.update((j,j+1))
         out.extend(block[j] for j in sorted(indices))
     return out
 
 
+def trend(points, pixels_per_second):
+    """Shape-preserving cubic interpolation between samples, never across jumps."""
+    if not points:
+        return []
+    # Equal-time pairs encode exact jump edges; do not let interpolation bend them.
+    out, start = [points[0]], 0
+    for i in range(1, len(points) + 1):
+        if i < len(points) and points[i][0] > points[i-1][0]:
+            continue
+        run = points[start:i]
+        if start:
+            out.append(run[0])
+        if len(run) >= 2:
+            spans = [b[0]-a[0] for a,b in zip(run,run[1:])]
+            slopes = [(b[1]-a[1])/h for a,b,h in zip(run,run[1:],spans)]
+            tangent = [slopes[0] if start == 0 else 0.]
+            for j, (a,b) in enumerate(zip(slopes,slopes[1:])):
+                if a*b <= 0:
+                    tangent.append(0.)
+                else:
+                    w1 = 2*spans[j+1]+spans[j]
+                    w2 = spans[j+1]+2*spans[j]
+                    tangent.append((w1+w2)/(w1/a+w2/b))
+            tangent.append(slopes[-1] if i == len(points) else 0.)
+            for j, ((x0,y0),(x1,y1)) in enumerate(zip(run,run[1:])):
+                h = spans[j]
+                n = 1 if y0 == y1 else min(24, max(1, math.ceil(h*pixels_per_second/3)))
+                lo, hi = sorted((y0,y1))
+                for k in range(1,n):
+                    u = k/n
+                    m0,m1 = h*tangent[j],h*tangent[j+1]
+                    v = y0+(y1-y0)*u*u*(3-2*u)+m0*u*(1-u)**2-m1*u*u*(1-u)
+                    out.append((x0+u*h,min(hi,max(lo,v))))
+                out.append((x1,y1))
+        start = i
+    return out
+
+
+class Frame:
+    """Two vertically separate scales share exactly the same time coordinates."""
+    def __init__(self, canvas, mini=False):
+        w, h = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
+        s = self.scale = max(.8, canvas.winfo_fpixels("1i") / 96)
+        self.w, self.h, self.mini = w, h, mini
+        self.left = 2 if mini else min(w*.24, round(77*s))
+        self.right = max(self.left+1, w-(2 if mini else min(w*.23, round(75*s))))
+        if mini:
+            self.bands = {key:(5, max(6,h-5)) for key, _ in LINES}
+        else:
+            axis = min(h*.23, 40*s)
+            available = max(1, h-axis)
+            pad = min(available*.115, 15*s)
+            self.bands = {key:(available*i/2+pad, available*(i+1)/2-pad)
+                          for i, (key, _) in enumerate(LINES)}
+        self.axis_y = max(b for a,b in self.bands.values()) + (0 if mini else pad + 2*s)
+
+    def x(self, t, start, end):
+        return self.left+(t-start)*(self.right-self.left)/max(1,end-start)
+
+    def y(self, key, pct):
+        top,bottom=self.bands[key]
+        return bottom-(bottom-top)*pct/100
+
+
+def sample_at(times, at, seconds_per_pixel):
+    """Only snap to a real nearby sample. A long unobserved gap has no value."""
+    if not times:
+        return None
+    i=bisect_left(times,at)
+    candidates=[j for j in (i,i-1) if 0<=j<len(times)]
+    j=min(candidates,key=lambda j:abs(times[j]-at))
+    if times[j]==at:
+        return j
+    radius=3*seconds_per_pixel
+    if times[0]<at<times[-1] and times[i]-times[i-1]<=MAX_GAP:
+        return j
+    # Keep isolated points selectable at subpixel timestamps without falsely
+    # showing one while the user points into the visible middle of an outage.
+    return j if abs(times[j]-at)<=max(.65*seconds_per_pixel,min(30,radius)) else None
+
+
+class Probe:
+    """One reusable canvas overlay; both overall history and window details use it."""
+    def __init__(self, canvas):
+        self.canvas=canvas
+        self.font=tkfont.Font(root=canvas,family=FONT,size=9,weight="bold")
+        self.pointer=None
+        self.shown=None
+        canvas.bind("<Motion>",self.motion,add="+")
+        canvas.bind("<Leave>",self.leave,add="+")
+
+    def update(self, rows, start, end, frame):
+        self.rows,self.start,self.end,self.frame=rows,start,end,frame
+        self.times=[row["ts"] for row in rows]
+        self.shown=None
+        self.show(self.pointer)
+
+    def motion(self, event):
+        if event.state & 0x100:  # dragging the history viewport
+            return
+        self.pointer=event.x
+        self.show(event.x)
+
+    def leave(self, _event=None):
+        self.pointer=None
+        self.show(None)
+
+    def show(self, pointer):
+        canvas,f=self.canvas,self.frame
+        hover=pointer is not None and f.left<=pointer<=f.right
+        spp=max(1,self.end-self.start)/max(1,f.right-f.left)
+        idx=(sample_at(self.times,self.start+(pointer-f.left)*spp,spp)
+             if hover else len(self.times)-1 if self.times else None)
+        state=(hover,idx)
+        if state==self.shown:
+            return
+        self.shown=state
+        canvas.delete("quota-probe")
+        report=getattr(canvas,"quota_report",None)
+        if idx is None:
+            if report:
+                report("此处没有采样" if hover and self.rows else "")
+            return
+        row=self.rows[idx]
+        t=row["ts"]
+        x=f.x(t,self.start,self.end)
+        if hover:
+            canvas.create_line(x,f.bands["five"][0],x,f.bands["week"][1],
+                               fill="#78869a",dash=(2,4),tags=("quota-probe","quota-cursor"))
+        if report:
+            report(("选中采样　" if hover else "区间内末次采样　")+stamp(t,"%Y-%m-%d %H:%M:%S"))
+        for key,color in LINES:
+            val=remaining(row.get(key))
+            if val is None:
+                # Missing is neither 0% nor the last known value. Keep this text
+                # out of the data region so it cannot suggest a sample position.
+                top,bottom=f.bands[key]
+                canvas.create_text((f.right+f.w)/2,(top+bottom)/2,
+                                   text="未记录",fill=SOFT,font=(FONT,8),
+                                   tags=("quota-probe","quota-unknown-"+key))
+                continue
+            cy=f.y(key,val)
+            self.badge(key,color,x,cy,fmt(val))
+
+    def badge(self,key,color,x,y,text):
+        c,f=self.canvas,self.frame
+        s=f.scale
+        half_h=self.font.metrics("linespace")/2+2*s
+        width=self.font.measure(text)+16*s
+        # In the right gutter by default; flip before the canvas edge on narrow layouts.
+        gap=9*s
+        left=x+gap if x+gap+width<=f.w-2 else x-gap-width
+        left=max(2,min(left,f.w-width-2))
+        right=left+width
+        center=max(half_h+1,min(f.h-half_h-1,y))
+        tags=("quota-probe","quota-badge-"+key)
+        c.create_line(x,y,min(right,max(left,x)),center,fill=color,width=max(1,s),tags=tags)
+        radius=max(1,min(half_h,width/2))
+        c.create_line(left+radius,center,right-radius,center,width=round(2*radius),
+                      capstyle="round",fill=WASH[key],tags=tags)
+        c.create_text((left+right)/2,center,text=text,fill=color,font=self.font,
+                      tags=tags+("quota-value-"+key,))
+        r=3.4*s
+        c.create_oval(x-r,y-r,x+r,y+r,fill=color,outline=BG,width=max(1,s),tags=tags+("quota-point-"+key,))
+
+
 def paint(canvas,rows,start,end,mini=False):
     canvas.delete("all")
-    w=max(240,canvas.winfo_width())
-    h=max(40 if mini else 130,canvas.winfo_height())
-    left,right,top,bottom=(2,w-2,6,h-6) if mini else (61,w-25,18,h-48)
+    frame=Frame(canvas,mini)
+    w,h,s=frame.w,frame.h,frame.scale
+    left,right=frame.left,frame.right
     span=max(1,end-start)
-    def x(t):
-        return left+(right-left)*(t-start)/span
-    def y(percent):
-        return bottom-(bottom-top)*percent/100
-    if not rows and start==0 and end==1:
+    # Window-detail inputs can contain boundary samples outside the selected interval.
+    if rows and (rows[0]["ts"]<start or rows[-1]["ts"]>end):
+        rows=[row for row in rows if start<=row["ts"]<=end]
+    if not rows:
         if not mini:
-            canvas.create_text((left+right)/2,(top+bottom)/2,text="这一时段没有额度记录",
-                               fill=SOFT,font=(FONT,10))
+            canvas.create_text(w/2,h/2,text="这一时段没有额度记录",fill=SOFT,font=(FONT,10))
+            if hasattr(canvas,"quota_probe"):
+                canvas.quota_probe.update([],start,end,frame)
         return left,right
     if not mini:
-        for value in (100,75,50,25,0):
-            canvas.create_line(left,y(value),right,y(value),fill=GRID)
-            canvas.create_text(left-10,y(value),text=f"{value}%",anchor="e",fill=SOFT,font=(FONT,9))
-        n=max(2,min(7,(right-left)//155))
+        for key,color in LINES:
+            top,bottom=frame.bands[key]
+            canvas.create_rectangle(left,top,right,bottom,outline="",fill=PANEL)
+            canvas.create_text(7*s,(top+bottom)/2,text=NAMES[key],anchor="w",fill=color,font=(FONT,9,"bold"))
+            for v in (0,50,100):
+                y=frame.y(key,v)
+                canvas.create_line(left,y,right,y,fill=GRID,dash=(2,5) if v==50 else ())
+                if v in (0,100) and bottom-top>23*s:
+                    canvas.create_text(left-4*s,y,text=str(v),anchor="e",fill=SOFT,font=(FONT,8))
+        n=max(1,min(7,int((right-left)//max(1,135*s))))
         pattern="%m-%d\n%H:%M" if span>=86400 or stamp(start,"%d")!=stamp(end,"%d") else "%H:%M"
         for i in range(n+1):
             t=start+span*i/n
-            canvas.create_text(x(t),bottom+19,anchor="w" if i==0 else "e" if i==n else "center",
+            canvas.create_text(frame.x(t,start,end),frame.axis_y,
+                               anchor="nw" if i==0 else "ne" if i==n else "n",
                                text=stamp(t,pattern),font=(FONT,8),fill=SOFT,justify="center")
-    if not rows:
-        if not mini:
-            canvas.create_text((left+right)/2,(top+bottom)/2,text="这一时段没有额度记录",fill=SOFT,font=(FONT,10))
-        return left,right
     for key,color in LINES:
         parts,markers=series(rows,key)
         for segment in parts:
-            if not segment:
-                continue
-            pts=thin(segment,w)
-            coords=[v for t,p in pts for v in (x(t),y(p))]
+            pts=trend(thin(segment,max(1,int(right-left)),start,end),(right-left)/span)
+            coords=[v for t,p in pts for v in (frame.x(t,start,end),frame.y(key,p))]
             if len(coords)>=4:
-                canvas.create_line(*coords,fill=color,width=1 if mini else 2,tags=(key,))
-            if not mini:
-                cx,cy=coords[-2:]
-                canvas.create_oval(cx-2,cy-2,cx+2,cy+2,fill=color,outline=color,tags=(key,))
+                if not mini:
+                    floor=frame.bands[key][1]
+                    canvas.create_polygon(coords[0],floor,*coords,coords[-2],floor,
+                                          fill=WASH[key],outline="",tags=("quota-area",))
+                canvas.create_line(*coords,fill=color,width=1 if mini else max(2,2*s),
+                                   capstyle="round",joinstyle="round",tags=(key,"quota-trend"))
+            elif coords:
+                cx,cy=coords
+                r=1 if mini else max(1.6,1.6*s)
+                canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=color,outline="",tags=(key,"quota-isolated"))
         if not mini:
             for t in markers:
-                cx=x(t)
-                canvas.create_oval(cx-4,top-4,cx+4,top+4,fill=BG,outline=color,width=2,tags=("reset",))
+                cx,cy=frame.x(t,start,end),frame.y(key,100)
+                r=3*s
+                canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=BG,outline=color,width=max(1,s),tags=("reset",))
+    if not mini:
+        if not hasattr(canvas,"quota_probe"):
+            canvas.quota_probe=Probe(canvas)
+        canvas.quota_probe.update(rows,start,end,frame)
     return left,right
 
 
 def legend(parent):
-    line=tk.Frame(parent,bg="#1b2633",padx=7,pady=5)
-    line.pack(fill="x",pady=(4,7))
-    for color,name in [(BLUE,"五小时剩余"),(VIOLET,"每周剩余"),(SOFT,"空白表示没有连续记录")]:
-        tk.Label(line,text=("●  " if color!=SOFT else "")+name,fg=color,bg=line["bg"],
-                 font=(FONT,9),anchor="w").pack(side="left",padx=(0,19))
-    return line
+    note=ttk.Label(parent,text="剩余额度 · 两行使用同一时间轴和 0–100% 刻度；曲线连接采样点，断开处为缺测。",
+                   foreground=SOFT,font=(FONT,9))
+    note.pack(anchor="w",pady=(2,5))
+    return note
+
 
 
 class History:
@@ -181,8 +369,7 @@ class History:
             canvas.bind("<Left>",lambda e:self.move(-.25))
             canvas.bind("<Right>",lambda e:self.move(.25))
             canvas.bind("<End>",lambda e:self.latest())
-        self.plot.bind("<Motion>",self.hover)
-        self.plot.bind("<Leave>",lambda _:self.clear_hover())
+        self.plot.quota_report=lambda text:self.info.configure(text=text)
 
     def set_rows(self,rows):
         if self.rows==rows and self.times:
@@ -264,26 +451,9 @@ class History:
         return "break"
 
     def clear_hover(self):
-        self.plot.delete("hover")
-        self.info.configure(text="左右拖动图表或下方选区查看历史，悬停查看当时的剩余额度。")
-
-    def hover(self,event):
-        if not self.times or self.drag:
-            return
-        a,b=self.plot_range
-        l,r=self.widths
-        stamp_at=a+(event.x-l)*(b-a)/max(1,r-l)
-        i=bisect_left(self.times,stamp_at)
-        idx=min({max(0,i-1),min(i,len(self.times)-1)},key=lambda j:abs(self.times[j]-stamp_at))
-        t=self.times[idx]
-        self.plot.delete("hover")
-        if not a<=t<=b or abs(t-stamp_at)>max(180,(b-a)*6/max(1,r-l)):
-            self.info.configure(text="此处没有采样")
-            return
-        x=l+(t-a)*(r-l)/(b-a)
-        self.plot.create_line(x,12,x,max(55,self.plot.winfo_height()-39),dash=(3,4),fill=SOFT,tags=("hover",))
-        row=self.rows[idx]
-        self.info.configure(text=f"{stamp(t,'%Y-%m-%d %H:%M:%S')}      五小时剩余 {fmt(remaining(row.get('five')))}      每周剩余 {fmt(remaining(row.get('week')))}")
+        probe=getattr(self.plot,"quota_probe",None)
+        if probe:
+            probe.leave()
 
     def draw(self):
         self.render_token=None
@@ -291,7 +461,6 @@ class History:
         self.plot_range=(a,b)
         segment=self.rows[bisect_left(self.times,a):bisect_right(self.times,b)]
         self.widths=paint(self.plot,segment,a,b)
-        self.clear_hover()
         self.mini.delete("selection")
         if not self.times:
             self.period.configure(text="暂无额度记录")

@@ -2,6 +2,8 @@
 import json
 from math import isfinite
 from collections import deque
+from hashlib import sha256
+import re
 import sqlite3
 import threading
 import uuid
@@ -10,6 +12,7 @@ from pathlib import Path
 
 DEFAULT = "主人暂离。请按原有要求和原有授权从中断处继续，避免重复，完成并验证后汇报。已完成则直接汇报，不可避免需本人介入时保留进度并说明原因。"
 _USAGE_KEYS=("input_tokens","cached_input_tokens","output_tokens","reasoning_output_tokens","total_tokens")
+_ACCOUNT_KEY=re.compile(r"[0-9a-fA-F]{16}")
 MAX_ACTIVE_WRITER_RETRIES=2_147_483_647
 TRACKING_CONFLICT = "已收到轮次回执，暂未确认结束状态，将只读复查，不会重发"
 TRACKING_NOTES = (TRACKING_CONFLICT, "本机记录与会话状态不一致，请核对原会话")
@@ -92,6 +95,9 @@ class Store:
             self.db.execute("""create table if not exists usage(turn text primary key,title text,model text,
               ts integer,input integer,cached integer,output integer,reasoning integer,total integer)""")
             self.db.execute("create table if not exists attribution(turn text primary key,thread_id text,role text)")
+            self.db.execute("create index if not exists usage_attribution_thread on attribution(thread_id)")
+            self.db.execute("""create table if not exists usage_owners(
+                thread_id text primary key, account_key text not null check(length(account_key) in (0,16)))""")
             self.db.execute("create table if not exists turn_timing(turn text primary key,duration_ms integer,first_ms integer)")
             self.db.execute("create table if not exists usage_status(turn text primary key,outcome text not null)")
             self.db.execute("create table if not exists samples(ts integer primary key,five real,week real,five_reset integer,week_reset integer)")
@@ -412,6 +418,46 @@ class Store:
                 from usage u left join attribution m on u.turn=m.turn
                 left join usage_status o on u.turn=o.turn
                 left join turn_timing t on u.turn=t.turn where u.ts>=? order by ts desc""",(since,))]
+    def _remember_owner_keys(self,rows):
+        # A verified disagreement is sticky for offline attribution. A live
+        # positive owner still wins in the current index view.
+        if rows:
+            self.db.executemany("""insert into usage_owners(thread_id,account_key) values(?,?)
+                on conflict(thread_id) do update set account_key=''
+                where usage_owners.account_key<>'' and usage_owners.account_key<>excluded.account_key""",rows)
+    def remember_usage_owners(self,confirmed):
+        """Save only verified account hashes for threads with stored usage."""
+        from .account_stats import _thread_identity
+        live={}
+        for tid,key in confirmed.items():
+            identity=_thread_identity(tid)
+            if identity and isinstance(key,str) and _ACCOUNT_KEY.fullmatch(key):
+                key=key.lower()
+                if live.setdefault(identity,key)!=key:
+                    live[identity]=""
+        with self.lock,self.db:
+            if live:
+                stored_ids={_thread_identity(r[0]) for r in self.db.execute(
+                    """select distinct a.thread_id from attribution a where a.thread_id<>''
+                       and exists(select 1 from usage u where u.turn=a.turn)""")}
+                self._remember_owner_keys([(tid,key) for tid,key in live.items() if tid in stored_ids])
+            result={tid:key for tid,key in self.db.execute(
+                "select thread_id,account_key from usage_owners where account_key<>''")}
+        for tid,key in live.items():
+            if key:
+                result[tid]=key
+            else:
+                result.pop(tid,None)
+        return result
+    def _remember_verified_usage_owner(self,tid,owner):
+        # The collector supplies the owner from the very same Codex index
+        # lookup that selected this thread, never from the active UI account.
+        from .account_stats import _thread_identity
+        identity=_thread_identity(tid)
+        if (identity and isinstance(owner,str) and owner.strip() and self.db.execute(
+                """select 1 from attribution a join usage u on a.turn=u.turn
+                   where a.thread_id=? limit 1""",(tid,)).fetchone()):
+            self._remember_owner_keys([(identity,sha256(owner.encode("utf-8")).hexdigest()[:16])])
     def sample(self,q,now):
         values=[q.get(k) for k in ("five_used","week_used")]
         if any(type(v) not in (int,float) or not 0<=v<=100 for v in values):
@@ -426,10 +472,12 @@ class Store:
     def recoveries(self,since):
         with self.lock:
             return dict(self.db.execute("select outcome,count(*) from restores where ts>=? group by outcome",(since,)).fetchall())
-    def record_usage(self,j,data):
+    def record_usage(self,j,data,*,verified_owner=None):
         with self.lock,self.db:
             self._usage(j,data)
-    def record_batch(self,tid,model,role,batch):
+            if verified_owner:
+                self._remember_verified_usage_owner(j["thread_id"],verified_owner)
+    def record_batch(self,tid,model,role,batch,*,verified_owner=None):
         if not batch:
             return
         with self.lock,self.db:
@@ -459,6 +507,8 @@ class Store:
                 self._insert_batch(tid,model,role,pending)
                 pending.clear()
             self._insert_batch(tid,model,role,pending)
+            if verified_owner:
+                self._remember_verified_usage_owner(tid,verified_owner)
     def _insert_batch(self,tid,model,role,rows):
         for turn,data in rows:
             self._usage(dict(thread_id=tid,turn_id=turn,model=model,

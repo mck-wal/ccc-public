@@ -997,7 +997,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                       button(group_controls,"设置模型保留额度",reserves)]
     def backup():
         from .backup import snapshot
-        dest=filedialog.asksaveasfilename(parent=root,title="备份本地任务及设置（包含提示词，请妥善保管）",
+        dest=filedialog.asksaveasfilename(parent=root,title="备份本地任务、设置和统计（包含提示词）",
             initialfile=datetime.now().strftime("CCC-%Y%m%d-%H%M%S.sqlite3"),
             defaultextension=".sqlite3",filetypes=[("SQLite 备份","*.sqlite3")])
         if not dest:return
@@ -1007,7 +1007,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             return notice("备份不会覆盖已有文件。请选择新的文件名。")
         except Exception as exc:
             return notice("未完成备份 · "+type(exc).__name__)
-        notice("备份已校验，文件包含本地任务内容，请妥善保管。\n"+dest)
+        notice("备份已校验，包含本机已保存的 Token 与额度历史、设置和任务提示词。请妥善保管。\n"+dest)
     settings_actions.append(button(group_controls,"备份任务与设置",backup))
     def restore_drafts():
         from .restore_ui import open_restore

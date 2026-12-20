@@ -436,6 +436,7 @@ def build(parent, store):
     chart.pack(fill="both",expand=True)
     chart_caption=ttk.Label(chart_box,text="",foreground=MUTED)
     chart_caption.pack(fill="x",pady=5)
+    chart.quota_report=lambda text:chart_caption.configure(text=text)
     hourly_tab = ttk.Frame(tabs, padding=6)
     session_tab = ttk.Frame(tabs, padding=6)
     opening_tab = ttk.Frame(tabs, padding=6)
@@ -559,8 +560,10 @@ def build(parent, store):
         rows = window.get("usage", [])
         state["selected_rows"] = rows
         draw_chart(chart, rows, window)
-        chart_caption.configure(text=("超过 5 分钟无采样时曲线留空。"
-            if window.get("reset") else "缺少窗口边界，无法归属。可切换标签查看已有记录。"))
+        if not window.get("reset"):
+            chart_caption.configure(text="缺少窗口边界，无法归属。可切换标签查看已有记录。")
+        elif not window.get("samples"):
+            chart_caption.configure(text="此窗口尚无额度采样。")
         update_session_table(rows)
         populate_tables(rows,window["openings"],window["samples"])
         if scrolls:

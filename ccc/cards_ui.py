@@ -473,7 +473,7 @@ class _CardsPage:
 
         self.rows = []
         self.all_rows = []
-        self.account_loader = AccountLoader()
+        self.account_loader = AccountLoader(remember_owners=getattr(store, "remember_usage_owners", None))
         self.account_key = "*"
         self.current_account = ""
         self._follows_current_account = False

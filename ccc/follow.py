@@ -81,7 +81,7 @@ def collect(store,watch,owner,now):
             if store.get("following").get(tid)!=since:
                 continue
             if batch:
-                store.record_batch(tid,model,"指定会话",batch)
+                store.record_batch(tid,model,"指定会话",batch,verified_owner=owner)
             if fingerprint:
                 watch.follow_cache[tid]=(fingerprint,dict(state=item["state"],ts=item["ts"]))
             else:

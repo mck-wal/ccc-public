@@ -128,7 +128,7 @@ class Backfill:
                     def count():
                         return store.db.execute('select count(*) from usage').fetchone()[0]
                     before = count()
-                    store.record_batch(tid, model, source(kind, model), batch)
+                    store.record_batch(tid, model, source(kind, model), batch, verified_owner=owner)
                     job['added'] += count() - before
                 job['index'] = i
                 more = i < len(rows)

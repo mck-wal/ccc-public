@@ -94,10 +94,17 @@ def read_owners(home=None) -> dict[str, str]:
     a background worker, not the UI event loop.
     """
     try:
-        ok, owners, _ = _read_index(_codex_home(home))
-        return owners if ok else {}
+        return read_confirmed_owners(home)
     except (OSError, TypeError, ValueError, RuntimeError):
         return {}
+
+
+def read_confirmed_owners(home=None) -> dict[str, str]:
+    """Distinguish an unavailable index from a verified empty one."""
+    ok, owners, _ = _read_index(_codex_home(home))
+    if not ok:
+        raise OSError("Codex account index unavailable")
+    return owners
 
 
 def _is_reparse(path: Path) -> bool:

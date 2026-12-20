@@ -1047,10 +1047,11 @@ class Engine:
             if self.now()<due:
                 continue
             try:
-                path=self.watch.rollout(job["thread_id"],self.owner)
+                owner=self.owner
+                path=self.watch.rollout(job["thread_id"],owner)
                 data=delta(path,key) if path else None
                 if data:
-                    self.s.record_usage(job,data)
+                    self.s.record_usage(job,data,verified_owner=owner)
                     del self.pending_usage[key]
                     continue
             except Exception:

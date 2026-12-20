@@ -65,7 +65,7 @@ def build(parent, store, wake=lambda:None):
     # Build an overlay only when this tab is first shown.
     def mount_help(_event):
         if not hint_slot.winfo_children():
-            help_badge(hint_slot,"统计与导出",lambda:status.get()+"\n\n补录只读取当前账户的本地普通对话；工具对话与子代理从启用后开始计量。导出的 CSV 不含会话标题和内容。").pack()
+            help_badge(hint_slot,"统计与导出",lambda:status.get()+"\n\n补录读取当前账户仍可访问的本地 Codex 日志，不会删除已存记录。CSV 不含会话标题和内容，不能用来恢复账本；如需备份统计，请在设置中点「备份任务与设置」。").pack()
     hint_slot.bind("<Map>",mount_help,add="+")
     options=ttk.Frame(page)
     options.pack(fill="x",padx=12,pady=(0,5))

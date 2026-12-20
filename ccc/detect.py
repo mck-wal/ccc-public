@@ -220,7 +220,7 @@ class Watch:
                 eligible={turn:data for turn,data in batch.items()
                           if data.get("completed_at",-1)>=start}
                 if eligible:
-                    store.record_batch(tid,model,role,eligible)
+                    store.record_batch(tid,model,role,eligible,verified_owner=owner)
                 if done:
                     self.measured[tid]=(stamp,start)
                 else:
