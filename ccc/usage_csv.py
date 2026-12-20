@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from . import token_pricing as pricing
+from .usage_charts import usage_status_label
 import os
 from datetime import datetime
 from typing import Any
@@ -25,6 +26,7 @@ _HEADERS = (
     "周额度剩余（%）",
     "5 小时额度重置时间（本地）",
     "周额度重置时间（本地）",
+    "轮次状态",
     "标准 API 估值低档（USD）", "标准 API 估值高档（USD）", "估值说明", "价目核实日",
 )
 _FORMULA_START = frozenset("=+-@")
@@ -93,6 +95,7 @@ def export(path: str | os.PathLike[str], rows: list[dict], history: list[dict]) 
             "",
             "",
         ]
+        record.append(usage_status_label(item))
         parts, reason = pricing.price_row(item)
         if parts is None:
             record.extend(("", "", reason, pricing.AS_OF))
@@ -125,6 +128,7 @@ def export(path: str | os.PathLike[str], rows: list[dict], history: list[dict]) 
             _remaining_percent(item.get("week")),
             _local_time(item.get("five_reset")),
             _local_time(item.get("week_reset")),
+            "",
             "", "", "", "",
         ]
         entries.append((timestamp, sequence, record))

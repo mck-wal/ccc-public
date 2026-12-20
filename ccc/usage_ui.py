@@ -6,7 +6,7 @@ from .aggregate import summarize
 from .trend import draw
 from .hourly import hours
 from .token_display import compact
-from .usage_charts import range_bounds
+from .usage_charts import range_bounds, usage_status_label
 from .wheel_guard import register_scroll_area
 from .dashboard import PANEL, LINE, INK, SOFT, BLUE, GREEN, GOLD, FONT
 from .clock_ui import format_ts, localize_dated_text
@@ -134,13 +134,13 @@ def build(parent, store, wake=lambda:None):
 
     box = ttk.Frame(page)
     box.pack(fill="both", expand=True, padx=12, pady=(0,6))
-    cols = ("ts", "title", "model", "input", "cached", "output", "reasoning", "total","duration","first")
-    heads = ("完成时间", "轮次", "模型", "输入", "缓存", "输出", "推理", "总量","耗时","首个 Token")
-    widths = (175, 145, 140, 80, 80, 80, 80, 80, 90, 90)
+    cols = ("ts", "title", "model", "input", "cached", "output", "reasoning", "total","duration","first","usage_status")
+    heads = ("记录时间", "轮次", "模型", "输入", "其中缓存", "输出", "其中推理", "总量","耗时","首个 Token","轮次状态")
+    widths = (175, 145, 140, 80, 80, 80, 80, 80, 90, 90, 85)
     column_anchors = {
         "ts": "w", "title": "w", "model": "w",
         "input": "e", "cached": "e", "output": "e", "reasoning": "e", "total": "e",
-        "duration": "w", "first": "w",
+        "duration": "w", "first": "w", "usage_status": "w",
     }
     tree = ttk.Treeview(box, columns=cols, show="headings", height=5)
     register_scroll_area(options, tree, enabled=tree.winfo_ismapped)
@@ -221,7 +221,7 @@ def build(parent, store, wake=lambda:None):
             else:
                 series=[(r["label"],r["total"],r["cached"]) for r in reversed(summarize(rows,"day"))]
                 metrics(("总 Token",compact(sum(p[1] for p in series)) if series else "—"),
-                        ("缓存输入",compact(sum(p[2] for p in series)) if series else "—"),("完整轮次",len(rows)),("记录天数",len(series)))
+                        ("缓存输入",compact(sum(p[2] for p in series)) if series else "—"),("有用量记录的轮次",len(rows)),("记录天数",len(series)))
                 summary.set("每日用量 · 总量与缓存输入" if series else "本时段暂无用量记录，可切换范围或补录")
                 status.set("只显示有可靠用量的日期，空白时段不按零消耗计算。")
             if len(series)>450:
@@ -235,7 +235,7 @@ def build(parent, store, wake=lambda:None):
         exact_values.clear()
         if kind=="hour":
             groups=hours(rows,history)
-            metrics(("总 Token",compact(sum(r["total"] for r in rows)) if rows else "—"),("记录小时",len(groups)),("完整轮次",len(rows)),("额度采样",len(history)))
+            metrics(("总 Token",compact(sum(r["total"] for r in rows)) if rows else "—"),("记录小时",len(groups)),("有用量记录的轮次",len(rows)),("额度采样",len(history)))
             summary.set("逐小时明细 · 本地时间" if groups else "本时段暂无小时记录，可切换范围或补录")
             status.set("额度为全账户在该小时内首末样本的剩余量。双击行可查看精确 Token 数。")
             tree.configure(displaycolumns=cols[:8])
@@ -274,9 +274,9 @@ def build(parent, store, wake=lambda:None):
         sums = {k: sum(int(r.get(k) or 0) for r in rows) for k in keys}
         fmt = compact
         metrics(("总 Token",fmt(sums["total"]) if rows else "—"),("其中缓存输入",fmt(sums["cached"]) if rows else "—"),
-                ("输出 Token",fmt(sums["output"]) if rows else "—"),("完整轮次",len(rows)))
-        summary.set(f"{mode.get()} · 双击数据行可查看精确值" if rows else "本时段暂无完整轮次，可切换范围或补录")
-        status.set("仅含已记录的完整轮次。缓存、推理已计入总量。空白表示暂无记录，可点击「补录本时段」。")
+                ("输出 Token",fmt(sums["output"]) if rows else "—"),("有用量记录的轮次",len(rows)))
+        summary.set(f"{mode.get()} · 双击数据行可查看精确值" if rows else "本时段暂无可核对的用量记录，可切换范围或补录")
+        status.set("含失败或中断时已经记录的 Token；缓存属于输入，推理属于输出，不重复计算。空白表示暂无记录，可点击「补录本时段」。")
         tree.configure(displaycolumns=cols if kind=="raw" else cols[1:8])
         for c,h in zip(cols,heads):
             anchor = column_anchors[c]
@@ -303,7 +303,7 @@ def build(parent, store, wake=lambda:None):
                 stamp = "—"
             iid=f"turn_{r.get('turn') or index}"
             tree.insert("", "end", iid=iid, values=(stamp, r.get("title", ""), r.get("model", ""),
-                *(fmt(int(r.get(k) or 0)) for k in keys),elapsed(r.get("duration_ms")),elapsed(r.get("first_ms"))))
+                *(fmt(int(r.get(k) or 0)) for k in keys),elapsed(r.get("duration_ms")),elapsed(r.get("first_ms")),usage_status_label(r)))
             exact_values[iid] = {label: int(r.get(key) or 0) for key,label in zip(
                 keys,("输入 Token","缓存 Token","输出 Token","推理 Token","总 Token"))}
         restore_view()

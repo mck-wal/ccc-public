@@ -193,6 +193,33 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
             except tk.TclError:
                 pass
 
+    def test_enriching_only_status_refreshes_existing_chart_and_turn_labels(self):
+        page = self.page
+        measured = row("turn-one", "native", 250, ts=int(time.time()))
+        page.store = Mock()
+        page.store.usage_rows.return_value = [measured]
+        page.store.parents.return_value = {}
+        page.store.history.return_value = []
+        page.store.get.return_value = None
+        page.account_loader = Mock()
+        page.account_loader.snapshot.return_value = ({}, [], False, 1)
+        page.refresh()
+        before = page.usage_signature
+        page.store.usage_rows.return_value = [dict(measured, usage_status="failed")]
+        page.refresh()
+        self.assertNotEqual(page.usage_signature, before)
+        self.assertEqual(sum(day.get("interrupted_tokens", 0) for day in page.daily_series), 250)
+        session, = page.sessions
+        self.assertEqual(session["total"], 250)
+        holder = tk.Frame(self.root)
+        page._render_turns(session, holder)
+        def labels(widget):
+            if isinstance(widget, tk.Label):
+                yield widget.cget("text")
+            for child in widget.winfo_children():
+                yield from labels(child)
+        self.assertTrue(any("失败" in text for text in labels(holder)))
+
     def test_native_widget_for_each_closed_filter_scrolls_outer_not_filter(self):
         self.root.deiconify()
         self.root.geometry("1060x460")

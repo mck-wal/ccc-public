@@ -146,7 +146,7 @@ class ReadExtrasTests(unittest.TestCase):
         self.assertEqual(set(rows[0]), {
             "turn", "title", "model", "ts", "input", "cached",
             "output", "reasoning", "total", "thread_id",
-            "role", "duration_ms", "first_ms", "account_key",
+            "role", "duration_ms", "first_ms", "account_key", "usage_status",
         })
 
     def test_rollout_extras_count_in_the_daily_chart_once_and_stay_unassigned(self):

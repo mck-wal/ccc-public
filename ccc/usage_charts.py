@@ -24,8 +24,18 @@ def _parents_map(parents):
     }
 
 
+_USAGE_STATUS_LABELS = {
+    "completed": "已完成", "failed": "失败", "aborted": "已中断", "unknown": "状态未知",
+}
+
+
+def usage_status_label(row):
+    """Status describes the outcome, never whether the measured usage counts."""
+    return _USAGE_STATUS_LABELS.get(str(row.get("usage_status") or ""), "状态未知")
+
+
 def is_complete_turn(row):
-    """Accept only successful turns with a stable ID, completion time and full counters."""
+    """Test completeness of the measurement, not success of the turn."""
     if not isinstance(row, dict):
         return False
     turn_id = str(row.get("turn") or row.get("turn_id") or "").strip()
@@ -45,10 +55,15 @@ def is_complete_turn(row):
 
 def source_of(row, parents=None):
     """Classify a measured turn using its local thread attribution."""
-    thread_id = str((row or {}).get("thread_id") or "").strip()
+    row = row or {}
+    thread_id = str(row.get("thread_id") or "").strip()
+    if thread_id.startswith("anon-") or row.get("role") == "本机未归属":
+        return "来源未知"
+    if row.get("role") == "原生子代理" or thread_id in _parents_map(parents):
+        return "子代理"
     if not thread_id:
         return "旧记录"
-    return "子代理" if thread_id in _parents_map(parents) else "主会话"
+    return "主会话"
 
 
 def filter_rows(rows, *, since=0, until=None, model="全部模型",
@@ -145,11 +160,16 @@ def daily_usage(rows):
 def daily_model_usage(rows, *, start_date=None, end_date=None):
     """Return a complete daily series with Token totals split by model."""
     grouped = defaultdict(lambda: defaultdict(int))
+    interrupted = defaultdict(lambda: [0, 0])
     for row in rows or ():
         day = local_day(row.get("ts"))
         if day:
             model = str(row.get("model") or "未知模型")
-            grouped[day][model] += _parts(row)[4]
+            total = _parts(row)[4]
+            grouped[day][model] += total
+            if row.get("usage_status") in ("failed", "aborted"):
+                interrupted[day][0] += 1
+                interrupted[day][1] += total
 
     available_days = sorted(grouped)
     if start_date is None:
@@ -172,11 +192,10 @@ def daily_model_usage(rows, *, start_date=None, end_date=None):
     while current <= end:
         day = current.strftime("%Y-%m-%d")
         models = dict(grouped.get(day, {}))
-        result.append({
-            "day": day,
-            "models": models,
-            "total": sum(models.values()),
-        })
+        item = {"day": day, "models": models, "total": sum(models.values())}
+        if day in interrupted:
+            item["interrupted_turns"], item["interrupted_tokens"] = interrupted[day]
+        result.append(item)
         current += timedelta(days=1)
     return result
 

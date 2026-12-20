@@ -1,9 +1,124 @@
 """Compute turn metrics in one bounded pass without retaining messages."""
 import json
 import os
+import re
+from datetime import datetime
 
 _KEYS = ('input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'total_tokens')
 _LIMIT=4*1024*1024
+
+
+# For huge tool output records, discard long string values but retain all JSON
+# structure and type tags. Ordinary unknown/ambiguous large lines remain gaps.
+# This also handles native event_msg/item_completed (a UI event, not token data).
+_OPAQUE_HEAD=re.compile(rb'^\s*\{\s*"timestamp"\s*:\s*"[0-9TtZz:+.\-]{10,48}"\s*,\s*'
+                        rb'(?:"ordinal"\s*:\s*\d{1,20}\s*,\s*)?'
+                        rb'"type"\s*:\s*"(?:response_item|event_msg)"\s*,\s*"payload"\s*:\s*\{')
+_STRING_SPECIAL=re.compile(rb'["\\\x00-\x1f]')
+_PROJECTION_LIMIT=65536
+
+
+def _distinct(pairs):
+    obj=dict(pairs)
+    if len(obj)!=len(pairs):
+        raise ValueError("ambiguous duplicate JSON key")
+    return obj
+
+
+class _OpaqueLine:
+    """Bounded projection of one native record, not a second accounting parser."""
+    def __init__(self):
+        self.doc=bytearray()
+        self.token=bytearray()
+        self.quoted=self.long=self.escape=self.bad=False
+        self.hex_digits=0
+
+    @classmethod
+    def start(cls,data,enabled):
+        if not enabled or not _OPAQUE_HEAD.match(data,0,min(len(data),512)):
+            return None
+        scan=cls()
+        scan.feed(data)
+        return scan
+
+    def _span(self,data,start,end):
+        if self.quoted:
+            if not self.long:
+                if len(self.token)+end-start<=192:
+                    self.token.extend(data[start:end])
+                else:
+                    self.token.clear()
+                    self.long=True
+        elif len(self.doc)+end-start>_PROJECTION_LIMIT:
+            self.bad=True
+        else:
+            self.doc.extend(data[start:end])
+
+    def feed(self,data):
+        pos=0
+        while pos<len(data) and not self.bad:
+            if not self.quoted:
+                at=data.find(b'"',pos)
+                end=at if at>=0 else len(data)
+                self._span(data,pos,end)
+                if at<0:
+                    return
+                self.quoted=True
+                self.long=self.escape=False
+                self.token.clear()
+                pos=at+1
+                continue
+            if self.hex_digits:
+                if data[pos] not in b'0123456789ABCDEFabcdef':
+                    self.bad=True
+                    return
+                self._span(data,pos,pos+1)
+                self.hex_digits-=1
+                pos+=1
+                continue
+            if self.escape:
+                if data[pos] not in b'"\\/bfnrtu':
+                    self.bad=True
+                    return
+                self.hex_digits=4 if data[pos]==117 else 0
+                self._span(data,pos,pos+1)
+                self.escape=False
+                pos+=1
+                continue
+            found=_STRING_SPECIAL.search(data,pos)
+            end=found.start() if found else len(data)
+            self._span(data,pos,end)
+            if found is None:
+                return
+            ch=data[end]
+            pos=end+1
+            if ch==92:
+                self._span(data,end,pos)
+                self.escape=True
+            elif ch==34:
+                self.doc.extend(b'"<oversize>"' if self.long else b'"'+self.token+b'"')
+                self.quoted=False
+                self.bad=len(self.doc)>_PROJECTION_LIMIT
+            else:
+                self.bad=True
+
+    def complete(self):
+        if self.bad or self.quoted:
+            return False
+        try:
+            event=json.loads(self.doc,object_pairs_hook=_distinct)
+            if not isinstance(event,dict) or not isinstance(event.get("payload"),dict):
+                return False
+            return (event.get("type")=="response_item" or
+                    (event.get("type")=="event_msg" and
+                     event["payload"].get("type") in ("item_completed","item_started")))
+        except (ValueError,RecursionError):
+            return False
+
+
+def _skippable(data,enabled):
+    scan=_OpaqueLine.start(data,enabled)
+    return scan is not None and scan.complete()
 
 
 def _timing(payload,result):
@@ -20,6 +135,22 @@ def _timing(payload,result):
         result["completed_at"]=ts
 
 
+def _terminal_time(event):
+    """Native abort events may report only their outer RFC3339 timestamp."""
+    stamp=event.get("timestamp")
+    if not isinstance(stamp,str) or len(stamp)>64:
+        return None
+    try:
+        date=datetime.fromisoformat(stamp.replace("Z","+00:00"))
+        if date.tzinfo is not None:
+            ts=int(date.timestamp())
+            if 946684800<=ts<4102444800:
+                return ts
+    except (ValueError,OverflowError,OSError):
+        pass
+    return None
+
+
 def _read(path):
     with open(path,"rb") as stream:
         end=stream.seek(0,2)
@@ -32,7 +163,8 @@ def _read(path):
 
 class _Parser:
     """Stateful turn parser shared by bounded tail reads and incremental scans."""
-    def __init__(self,head):
+    def __init__(self,head,include_recorded=False):
+        self.include_recorded=include_recorded
         self.last=dict.fromkeys(_KEYS,0) if head else None
         self.active=self.baseline=self.final=self.model=None
         self.seen=set()
@@ -96,7 +228,9 @@ class _Parser:
                 self.final=current
         elif kind in ("task_complete","turn_aborted"):
             result=None
-            if (kind=="task_complete" and not p.get("error")
+            status=("aborted" if kind=="turn_aborted" else
+                    "failed" if p.get("error") else "completed")
+            if ((status=="completed" or self.include_recorded)
                     and self.active and tid==self.active and self.valid
                     and self.baseline is not None and self.final is not None):
                 values={k:self.final[k]-self.baseline[k] for k in _KEYS}
@@ -104,7 +238,16 @@ class _Parser:
                     _timing(p,values)
                     if self.model:
                         values["model"]=self.model
-                    result=(self.active,values)
+                    if self.include_recorded:
+                        values["usage_status"]=status
+                        if "completed_at" not in values:
+                            ended=_terminal_time(event)
+                            if ended is not None:
+                                values["completed_at"]=ended
+                    # Statistics must not assign an undated recorded failure
+                    # to the day on which it was scanned.
+                    if status=="completed" or "completed_at" in values:
+                        result=(self.active,values)
             if self.active is not None and tid!=self.active:
                 self.last=None
             self.active=self.baseline=self.final=None
@@ -113,8 +256,8 @@ class _Parser:
         return None
 
 
-def _events(lines,head):
-    parser=_Parser(head)
+def _events(lines,head,include_recorded=False):
+    parser=_Parser(head,include_recorded)
     for line in lines:
         result=parser.feed(line)
         if result:
@@ -123,13 +266,15 @@ def _events(lines,head):
 
 class UsageCursor:
     """Incrementally parse a session file with a strict per-call byte budget."""
-    def __init__(self):
+    def __init__(self,*,include_recorded=False):
+        self.include_recorded=include_recorded
         self.identity=None
         self.offset=0
         self.prefix=b""
         self.anchor=b""
         self.pending=b""
         self.discarding=False
+        self.skipped=None
         self.parser=None
 
     @staticmethod
@@ -144,7 +289,8 @@ class UsageCursor:
         self.offset=0
         self.prefix=self.anchor=self.pending=b""
         self.discarding=False
-        self.parser=_Parser(True)
+        self.skipped=None
+        self.parser=_Parser(True,self.include_recorded)
 
     def _consume(self,block):
         data=self.pending+block
@@ -152,6 +298,12 @@ class UsageCursor:
         batch={}
         if self.discarding:
             boundary=data.find(b"\n")
+            if self.skipped is not None:
+                self.skipped.feed(data if boundary<0 else data[:boundary])
+                if boundary>=0:
+                    if not self.skipped.complete():
+                        self.parser.gap()
+                    self.skipped=None
             if boundary<0:
                 return batch
             data=data[boundary+1:]
@@ -163,13 +315,16 @@ class UsageCursor:
         else:
             for line in complete.split(b"\n"):
                 if len(line)>_LIMIT:
-                    self.parser.gap()
+                    if not _skippable(line,self.include_recorded):
+                        self.parser.gap()
                     continue
                 result=self.parser.feed(line)
                 if result:
                     batch[result[0]]=result[1]
         if len(tail)>_LIMIT:
-            self.parser.gap()
+            self.skipped=_OpaqueLine.start(tail,self.include_recorded)
+            if self.skipped is None:
+                self.parser.gap()
             self.discarding=True
         else:
             self.pending=tail
@@ -235,7 +390,7 @@ def completed(path,since):
     return {tid:r for tid,r in _scan(path) if r.get("completed_at",-1)>=since}
 
 
-def _history_lines(stream,end=None):
+def _history_lines(stream,end=None,*,include_recorded=False):
     """Yield complete lines while keeping each decompressed line bounded."""
     while end is None or stream.tell()<end:
         remaining=end-stream.tell() if end is not None else _LIMIT+1
@@ -243,43 +398,52 @@ def _history_lines(stream,end=None):
         if not line:
             break
         if line.endswith(b"\n"):
-            yield line if len(line)<=_LIMIT else None
+            if len(line)<=_LIMIT:
+                yield line
+            else:
+                yield b"" if _skippable(line,include_recorded) else None
         elif len(line)>_LIMIT:
+            skipped=_OpaqueLine.start(line,include_recorded)
             while end is None or stream.tell()<end:
                 remaining=end-stream.tell() if end is not None else _LIMIT+1
                 chunk=stream.readline(min(_LIMIT+1,remaining))
+                if skipped is not None:
+                    skipped.feed(chunk)
                 if not chunk or chunk.endswith(b"\n"):
                     break
-            yield None
+            yield b"" if skipped is not None and skipped.complete() else None
         else:
             break
 
 
-def _history_result(stream,since,end=None):
-    return {tid:r for tid,r in _events(_history_lines(stream,end),True)
+def _history_result(stream,since,end=None,*,include_recorded=False):
+    return {tid:r for tid,r in _events(_history_lines(stream,end,include_recorded=include_recorded),True,include_recorded)
             if r.get("completed_at",-1)>=since}
 
 
-def _compressed_history(path,since):
+def _compressed_history(path,since,include_recorded):
     try:
         from compression import zstd
     except ImportError as exc:
         raise OSError("当前 Python 不支持读取 .jsonl.zst 历史文件") from exc
     try:
         with zstd.ZstdFile(path,"rb") as stream:
-            return _history_result(stream,since)
+            return _history_result(stream,since,include_recorded=include_recorded)
     except (zstd.ZstdError,EOFError) as exc:
         raise OSError("压缩历史文件损坏或不完整") from exc
 
 
-def history(path,since):
-    """Read complete, bounded lines from plain or streaming Zstandard history."""
+def history(path,since,*,include_recorded=False):
+    """Read successful turns, or all measured terminal turns for usage reporting.
+
+    include_recorded changes accounting only, not task completion/receipt semantics.
+    """
     if os.fsdecode(os.fspath(path)).lower().endswith(".jsonl.zst"):
-        return _compressed_history(path,since)
+        return _compressed_history(path,since,include_recorded)
     with open(path,"rb") as stream:
         end=stream.seek(0,2)
         stream.seek(0)
-        return _history_result(stream,since,end)
+        return _history_result(stream,since,end,include_recorded=include_recorded)
 
 
 def delta(path,turn_id):

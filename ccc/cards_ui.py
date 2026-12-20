@@ -21,6 +21,7 @@ from .usage_charts import (
     number as _number,
     range_bounds,
     source_of as _source_of,
+    usage_status_label,
     remaining_percent,
     totals,
 )
@@ -53,7 +54,7 @@ RANGE_PRESETS = (
     ("30天", "近 30 天", 54), ("90天", "近 90 天", 54),
     ("1年", "近 1 年", 48), ("全部", "全部历史", 50),
 )
-SOURCES = ("全部来源", "主会话", "子代理", "旧记录")
+SOURCES = ("全部来源", "主会话", "子代理", "来源未知", "旧记录")
 SORTS = {"消耗最多": "tokens", "最近活跃": "time"}
 AGENT_MODES = ("合并子代理", "独立显示")
 _METRICS = ("input", "cached", "output", "reasoning", "total")
@@ -364,7 +365,7 @@ def _account_snapshot_ready(previously_ready, loading):
 
 _CSV_USAGE_FIELDS = (
     "ts", "model", "role", "input", "cached", "output", "reasoning", "total",
-    "duration_ms", "first_ms",
+    "duration_ms", "first_ms", "usage_status",
 )
 
 
@@ -575,7 +576,8 @@ class _CardsPage:
         tk.Label(row, text="用量范围", bg=BG, fg=MUTED,
                  font=(FONT, 8), anchor="w").pack(side="left")
         self._help_button(row, "用量范围",
-            "Token 只统计本机记录完整的轮次。额度卡片显示当前登录账号，和筛选里的统计账号无关。", BG).pack(side="left", padx=(3, 0))
+            "只要本机记下了可核对的用量，失败或中断也计入。缓存属于输入，推理属于输出，不重复相加。"
+            "Token 数不等于订阅额度扣减；额度卡片始终显示当前登录账号。", BG).pack(side="left", padx=(3, 0))
 
     def _build_quota_cards(self):
         row = tk.Frame(self.content, bg=BG)
@@ -1166,7 +1168,7 @@ class _CardsPage:
         tk.Label(daily_heading, text="每日 Token 用量", bg=CARD, fg=FG,
                  font=(FONT, 9, "bold"), anchor="w").pack(side="left")
         self._help_button(daily_heading,"每日 Token 用量",
-            "悬停看精确用量；点击日期筛选，再点一次取消。", CARD).pack(side="left", padx=(4, 0))
+            "柱高是本机记录的总用量，含失败和中断轮次中已记录的 Token。悬停看明细，点击日期筛选，再点一次取消。", CARD).pack(side="left", padx=(4, 0))
         tk.Label(daily_card, textvariable=self.daily_coverage_var, bg=CARD, fg=MUTED,
                  font=(FONT, 8), anchor="w").pack(fill="x", padx=10, pady=(3, 0))
         self.daily_legend = tk.Canvas(daily_card, bg=CARD, width=1, height=20,
@@ -1728,7 +1730,7 @@ class _CardsPage:
             for name, value in model_values.items():
                 self.daily_model_totals[name] += value
             prepared.append({
-                "day": day["day"],
+                **day,
                 "models": model_values,
                 "total": sum(model_values.values()),
                 "has_records": bool(day["models"]),
@@ -2019,7 +2021,11 @@ class _CardsPage:
         details = sorted(selected["models"].items(), key=lambda item: -item[1])
         font = tkfont.Font(root=canvas, font=(FONT, 8))
         total_label = (f"合计 {_format_chart_count(selected['total'])} Token"
-                       if selected.get("has_records", True) else "本机没有已记录的完整轮次")
+                       if selected.get("has_records", True) else "本机没有可核对的用量记录")
+        interrupted_label = ""
+        if selected.get("interrupted_turns", 0):
+            interrupted_label = (f"其中失败／中断 {selected['interrupted_turns']} 轮："
+                                 f"{_format_chart_count(selected['interrupted_tokens'])} Token")
         date_label = str(selected["day"])
         try:
             date_value = datetime.strptime(selected["day"], "%Y-%m-%d")
@@ -2034,11 +2040,13 @@ class _CardsPage:
         desired_width = max(
             400,
             font.measure(total_label) + 36,
+            font.measure(interrupted_label) + 36,
             longest_label_width + value_width + 58,
         )
         panel_width = min(470, desired_width, max(1, canvas.winfo_width() - 12))
         row_height = 17
-        panel_height = 62 + max(1, len(details)) * row_height
+        extra = row_height if interrupted_label else 0
+        panel_height = 62 + extra + max(1, len(details)) * row_height
 
         visible_left = canvas.canvasx(0)
         visible_right = canvas.canvasx(canvas.winfo_width())
@@ -2085,12 +2093,15 @@ class _CardsPage:
             tags=("daily-tooltip",),
         )
         canvas.create_line(
-            x + 10, y + 48, x + panel_width - 10, y + 48,
+            x + 10, y + 48 + extra, x + panel_width - 10, y + 48 + extra,
             fill=BORDER, tags=("daily-tooltip",),
         )
+        if interrupted_label:
+            canvas.create_text(x + 12, y + 45, text=interrupted_label, fill=ORANGE,
+                               font=(FONT, 8), anchor="nw", tags=("daily-tooltip",))
         if not details:
             canvas.create_text(
-                x + 12, y + 53, text="当天无用量记录", fill=MUTED,
+                x + 12, y + 53 + extra, text=("当天记录为 0 Token" if selected.get("has_records") else "当天无用量记录"), fill=MUTED,
                 font=(FONT, 8), anchor="nw", tags=("daily-tooltip",),
             )
         else:
@@ -2098,7 +2109,7 @@ class _CardsPage:
             value_width = max(font.measure(value) for value in values)
             label_width = max(24, panel_width - value_width - 58)
             for index, (name, value) in enumerate(details):
-                row_y = y + 54 + index * row_height
+                row_y = y + 54 + extra + index * row_height
                 color = self.daily_color_map.get(name, BLUE)
                 canvas.create_oval(
                     x + 12, row_y + 4, x + 20, row_y + 12,
@@ -2357,10 +2368,12 @@ class _CardsPage:
                 source_label = f"子代理 {thread_id[-8:]} · "
             turn_id = str(row.get("turn") or row.get("turn_id") or "")
             turn_label = f"轮次 {turn_id[-8:]}  ·  " if turn_id else ""
+            outcome = usage_status_label(row)
             tk.Label(
                 line,
-                text=f"{source_label}{turn_label}{_stamp(row.get('ts'))}  ·  {row.get('model') or '未知模型'}",
-                bg=BG, fg=MUTED, font=(FONT, 8), anchor="w",
+                text=f"{source_label}{turn_label}{_stamp(row.get('ts'))}  ·  {row.get('model') or '未知模型'}  ·  {outcome}",
+                bg=BG, fg=ORANGE if row.get("usage_status") in ("failed", "aborted") else MUTED,
+                font=(FONT, 8), anchor="w",
             ).pack(fill="x")
             input_tokens = _number(row.get("input"))
             cached = min(input_tokens, _number(row.get("cached")))
@@ -2496,7 +2509,7 @@ class _CardsPage:
             fields = (
                 "turn", "thread_id", "title", "model", "role", "ts",
                 "input", "cached", "output", "reasoning", "total",
-                "duration_ms", "first_ms", "account_key",
+                "duration_ms", "first_ms", "account_key", "usage_status",
             )
             signature = (
                 tuple(tuple(row.get(key) for key in fields) for row in combined),

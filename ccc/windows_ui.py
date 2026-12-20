@@ -763,7 +763,7 @@ def build(parent, store):
         if usage_error:
             messages.append(f"会话用量读取失败（{usage_error}）")
         elif not usage_rows:
-            messages.append("暂无完整轮次用量记录")
+            messages.append("暂无可核对的轮次用量记录")
         unaligned = next((row for row in windows if row.get("key") == "unaligned_usage"), None)
         if unaligned:
             messages.append(f"{unaligned['session_count']} 轮用量缺少对应窗口，已单列")

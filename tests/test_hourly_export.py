@@ -78,3 +78,18 @@ class UsageAudit(unittest.TestCase):
     def test_export_does_not_truncate_history(self):
         history=[dict(ts=self.ts+i,five=88,week=10) for i in range(100)]
         self.assertEqual(export(self.path/"all.csv",[],history),100)
+
+    def test_measured_token_status_survives_dashboard_csv_and_is_blank_for_quota(self):
+        from ccc.cards_ui import _raw_csv_usage_rows
+        base = dict(ts=self.ts, model="unknown", input=100, cached=90,
+                    output=7, reasoning=4, total=107, title="private prompt")
+        rows = [dict(base, usage_status=s) for s in ("completed", "failed", "aborted", "=BAD()")]
+        rows.append(base)
+        path = self.path/"outcomes.csv"
+        self.assertEqual(export(path, _raw_csv_usage_rows(rows), [dict(ts=self.ts+1)]), 6)
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            records = list(csv.DictReader(f))
+        self.assertEqual([r["轮次状态"] for r in records],
+                         ["已完成", "失败", "已中断", "状态未知", "状态未知", ""])
+        self.assertEqual([r["总计 Token"] for r in records[:-1]], ["107"]*5)
+        self.assertNotIn("private prompt", path.read_text(encoding="utf-8-sig"))

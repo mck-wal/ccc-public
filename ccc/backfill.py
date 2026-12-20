@@ -113,7 +113,7 @@ class Backfill:
                 try:
                     if path and isinstance(model, str) and model:
                         from .turn_usage import history
-                        batch = history(path, job['since'])
+                        batch = history(path, job['since'], include_recorded=True)
                     else:
                         job['skipped'] += 1
                 except OSError:

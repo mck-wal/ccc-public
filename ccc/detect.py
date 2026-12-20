@@ -204,7 +204,7 @@ class Watch:
             try:
                 entry=self.usage_cursors.get(tid)
                 if entry is None or entry[0]!=start:
-                    cursor=UsageCursor()
+                    cursor=UsageCursor(include_recorded=True)
                     self.usage_cursors[tid]=(start,cursor)
                 else:
                     cursor=entry[1]

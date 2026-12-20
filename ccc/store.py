@@ -93,6 +93,7 @@ class Store:
               ts integer,input integer,cached integer,output integer,reasoning integer,total integer)""")
             self.db.execute("create table if not exists attribution(turn text primary key,thread_id text,role text)")
             self.db.execute("create table if not exists turn_timing(turn text primary key,duration_ms integer,first_ms integer)")
+            self.db.execute("create table if not exists usage_status(turn text primary key,outcome text not null)")
             self.db.execute("create table if not exists samples(ts integer primary key,five real,week real,five_reset integer,week_reset integer)")
             self.db.execute("""create table if not exists wrap_receipts(
                 account text,pool text,thread text,reset integer,turn text,ts integer,state text,
@@ -407,7 +408,9 @@ class Store:
     def usage_rows(self,since=0):
         with self.lock:
             return [dict(r,title=self.titles.get(r["thread_id"]) or r["title"]) for r in self.db.execute("""select u.*,m.thread_id,t.duration_ms,t.first_ms,
-                coalesce(m.role,'旧记录') role from usage u left join attribution m on u.turn=m.turn
+                coalesce(m.role,'旧记录') role,coalesce(o.outcome,'unknown') usage_status
+                from usage u left join attribution m on u.turn=m.turn
+                left join usage_status o on u.turn=o.turn
                 left join turn_timing t on u.turn=t.turn where u.ts>=? order by ts desc""",(since,))]
     def sample(self,q,now):
         values=[q.get(k) for k in ("five_used","week_used")]
@@ -438,16 +441,21 @@ class Store:
                     pending.append((turn,data))
                     continue
                 values=tuple(data[k] for k in _USAGE_KEYS)
+                same_identity=(saved[0]==tid and saved[1]==data["completed_at"])
+                verified=same_identity and tuple(saved[2:])==values
                 if tuple(saved[2:])!=values:
                     # A recovered prefix can split a previously cumulative row.
                     # Require the same identity, completion time and all five sums.
                     combined=tuple(data[k]+sum(row[k] for _,row in pending) for k in _USAGE_KEYS)
                     if (pending and saved[0]==tid and saved[1]==data["completed_at"]
                             and combined==tuple(saved[2:])):
+                        verified=True
                         self.db.execute("update usage set input=?,cached=?,output=?,reasoning=?,total=? where turn=?",
                                         (*values,turn))
                     else:
                         pending.clear()
+                if verified:
+                    self._usage_status(turn,data)
                 self._insert_batch(tid,model,role,pending)
                 pending.clear()
             self._insert_batch(tid,model,role,pending)
@@ -455,6 +463,10 @@ class Store:
         for turn,data in rows:
             self._usage(dict(thread_id=tid,turn_id=turn,model=model,
                             title=role+" "+tid[-8:],role=role),data)
+    def _usage_status(self,turn,data):
+        outcome=data.get("usage_status")
+        if outcome in ("completed","failed","aborted"):
+            self.db.execute("insert or ignore into usage_status values(?,?)",(turn,outcome))
     def _usage(self,j,data):
         values=[data.get(k) for k in _USAGE_KEYS]
         if not all(type(x) is int and 0<=x<2**63 for x in values):
@@ -464,6 +476,7 @@ class Store:
         with self.lock:
             self.db.execute("""insert or ignore into usage values(?,?,?,?,?,?,?,?,?)""",
                 (j["turn_id"],j["title"],data.get("model") or j["model"],int(data.get("completed_at") or j.get("ts") or time.time()),*values))
+            self._usage_status(j["turn_id"],data)
             timing=[v if type(v) is int and 0<=v<2**63 else None
                     for v in (data.get("duration_ms"),data.get("first_ms"))]
             if any(v is not None for v in timing):

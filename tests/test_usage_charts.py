@@ -107,6 +107,25 @@ class UsageChartDataTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(totals(result)["total"], 130)
 
+    def test_measured_failures_and_aborts_are_parts_of_total(self):
+        base = self.rows[0]
+        records = [dict(base, turn=str(i), usage_status=s)
+                   for i, s in enumerate(("completed", "failed", "aborted", "unknown", None))]
+        selected = filter_rows([*records, records[1]])
+        usage = totals(selected)
+        self.assertEqual((usage["rounds"], usage["total"], usage["cached"]), (5, 650, 300))
+        day, = daily_model_usage(selected)
+        self.assertEqual((day["models"], day["interrupted_turns"], day["interrupted_tokens"]),
+                         ({"model-a": 650}, 2, 260))
+
+    def test_source_unknown_for_anonymous_rows_and_child_without_family_edge(self):
+        anon = dict(self.rows[0], thread_id="anon-00000", role="本机未归属")
+        child = dict(self.rows[1], role="原生子代理")
+        rows = [anon, child]
+        self.assertEqual([r["turn"] for r in filter_rows(rows, source="来源未知")], ["p1"])
+        self.assertEqual([r["turn"] for r in filter_rows(rows, source="子代理")], ["c1"])
+        self.assertFalse(filter_rows(rows, source="主会话"))
+
     def test_incomplete_or_unverifiable_turns_are_excluded(self):
         missing_id = dict(self.rows[0], turn="")
         missing_time = dict(self.rows[0], ts=0)

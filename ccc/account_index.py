@@ -155,7 +155,7 @@ def _history(path):
     except ImportError:
         # Supports offline tests run directly from stage46/ccc.
         from turn_usage import history
-    return history(path, 0)
+    return history(path, 0, include_recorded=True)
 
 
 def _usage_rows(thread_id: str, batch) -> list[dict]:
@@ -194,6 +194,7 @@ def _usage_rows(thread_id: str, batch) -> list[dict]:
             "duration_ms": duration,
             "first_ms": first,
             "account_key": "",
+            "usage_status": values.get("usage_status", "unknown"),
         })
     return result
 
@@ -265,11 +266,13 @@ class _Traversal:
         self.stack.clear()
 
 
-def _snapshot(owners):
+def _snapshot(home_key, owners):
     owned_keys = {_thread_key(tid) for tid in owners}
     rows_by_turn = {}
     conflicts = set()
     for cache_key, cached in list(_CACHE.items()):
+        if cached.get("home_key") != home_key:
+            continue
         if cached["thread_key"] in owned_keys:
             _CACHE.pop(cache_key, None)
             continue
@@ -329,10 +332,13 @@ def read_extras(home=None) -> list[dict]:
             if scanner is None or scanner.root_key != root_key:
                 if scanner is not None:
                     scanner.walk.close()
+                    for key, value in list(_CACHE.items()):
+                        if value.get("home_key") == home_key:
+                            _CACHE.pop(key, None)
                 scanner = _ScannerState(roots, root_key)
                 _SCANNERS[home_key] = scanner
             if now - _LAST_RUN.get(home_key, 0.0) < _MIN_INTERVAL:
-                return _snapshot(owners)
+                return _snapshot(home_key, owners)
             _LAST_RUN[home_key] = now
 
             entries = files = byte_count = 0
@@ -352,7 +358,6 @@ def read_extras(home=None) -> list[dict]:
                         continue
                     thread_id = match.group(1).lower()
                     if thread_id in owners:
-                        _CACHE.pop(str(path), None)
                         continue
                     if thread_id in indexed or thread_id not in indexed:
                         pass  # both ownerless indexed and genuinely unindexed are eligible
@@ -372,7 +377,7 @@ def read_extras(home=None) -> list[dict]:
                         continue
                     if size > _MAX_FILE_BYTES:
                         _CACHE[cache_key] = {
-                            "size": size, "mtime_ns": mtime_ns,
+                            "home_key": home_key, "size": size, "mtime_ns": mtime_ns,
                             "thread_key": _thread_key(thread_id),
                             "rows": [], "seen_cycle": scanner.walk.cycle,
                         }
@@ -387,7 +392,7 @@ def read_extras(home=None) -> list[dict]:
                     except (OSError, ValueError, RuntimeError, ImportError):
                         continue
                     _CACHE[cache_key] = {
-                        "size": size, "mtime_ns": mtime_ns,
+                        "home_key": home_key, "size": size, "mtime_ns": mtime_ns,
                         "thread_key": _thread_key(thread_id),
                         "rows": parsed, "seen_cycle": scanner.walk.cycle,
                     }
@@ -399,10 +404,11 @@ def read_extras(home=None) -> list[dict]:
                 # the just-finished pass therefore carry cycle - 1.
                 finished_cycle = scanner.walk.cycle - 1
                 for cache_key, cached in list(_CACHE.items()):
-                    if cached.get("seen_cycle", -1) < finished_cycle:
+                    if (cached.get("home_key") == home_key
+                            and cached.get("seen_cycle", -1) < finished_cycle):
                         _CACHE.pop(cache_key, None)
             _trim_cache()
-            return _snapshot(owners)
+            return _snapshot(home_key, owners)
         except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
             return []
     finally:

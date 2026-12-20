@@ -268,6 +268,7 @@ class DailyChartTkLayoutTests(unittest.TestCase):
                 "chatgpt-web/gpt-6-luna": 82_853,
             },
             "total": 87_929_637,
+            "interrupted_turns": 3, "interrupted_tokens": 14_036_821,
         }]
         self.page.daily_color_map = {
             "chatgpt-web/gpt-6.2-sol": BLUE,
@@ -291,6 +292,7 @@ class DailyChartTkLayoutTests(unittest.TestCase):
         self.assertIn("chatgpt-web/gpt-6-luna", texts)
         self.assertTrue(any("87,846,784" in value for value in texts))
         self.assertTrue(any("82,853" in value for value in texts))
+        self.assertTrue(any("失败／中断 3 轮" in value and "14,036,821" in value for value in texts))
         self.assertEqual(len({self.page.daily_color_map[name] for name in selected["models"]}), 2)
 
 
