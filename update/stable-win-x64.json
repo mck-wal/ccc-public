@@ -2,9 +2,9 @@
   "schema": 1,
   "channel": "stable",
   "platform": "windows-x64",
-  "tag": "v0.52.26",
-  "asset_name": "CCC-0.52.26-Windows-x64.zip",
-  "asset_size": 15787289,
-  "sha256": "e1be83f116ce52cbb79487886dec0d387bff6d1ba2ff19cf87a09f41af5a13bc",
-  "notes": "- 检查更新优先读取 GitHub 上的公开稳定版清单，不再请求 GitHub 匿名 REST API。清单不可用时，查询同一仓库的官方发行页。\n- 不需要 GitHub 账号、令牌或第三方服务器。清单用于版本提示，不用于授权自动安装；仍从官方发行页手动下载安装。\n- 发布顺序：先发布并核对正式 Windows x64 附件，再用 `packaging/update_manifest.py` 生成清单并刷新公开仓 `update/stable-win-x64.json`，避免提示下载尚未发布的版本。"
+  "tag": "v0.52.27",
+  "asset_name": "CCC-0.52.27-Windows-x64.zip",
+  "asset_size": 15804005,
+  "sha256": "e874b05f497a7de4c7469a48df569d58d423bea52880cabf9adb57e452e02274",
+  "notes": "- Windows x64 便携版在「设置 → 关于与更新」发现新版本后，可以点「下载并更新」。旧版首次升级需要手动下载这个版本；源码启动版不自动覆盖仓库。\n- CCC 先验发布签名，再下载正式安装包并验证文件大小和完整性；只有三项都通过才安装。不用 GitHub 登录，也不调用匿名 REST API。官方发行页兜底只显示版本，不授权自动安装。\n- 下载不阻塞任务。若 CCC 正在提交、核对回执或即将启动任务，先等安全时机。更新只重启 CCC，不重启 Codex 或电脑；程序和本地设置、历史、预约分开。若不能启动则恢复旧程序，任何无法安全自动更新的安装可从发行页手动更新。\n- 自动更新的签名用于 CCC 自己验证发行方，不是给 Windows 的代码签名；Windows 首次运行或信誉提示由系统独立判断。"
 }
