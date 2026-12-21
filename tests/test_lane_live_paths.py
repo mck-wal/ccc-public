@@ -46,7 +46,7 @@ class LivePaths(unittest.TestCase):
         client=Local()
         client._started=True
         for version,allowed in (("26.1215.2850.0",True),("26.1215.5372.0",True),
-                                 ("26.1218.9999.0",False)):
+                                 ("26.1215.8310.0",False),("26.1218.9999.0",False)):
             with self.subTest(version=version):
                 client.exe=Path(f"D:/WindowsApps/OpenAI.Codex_{version}_x64__8wekyb3d8bbwe/app/resources/codex.exe")
                 self.assertEqual(client.supports_owner_queue(),allowed)

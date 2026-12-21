@@ -340,10 +340,20 @@ def read(rpc, pool="codex") -> dict:
         return _result(latest_account, selected_pool, second, "active")
 
     if _idle(first, second):
-        return _result(latest_account, selected_pool, second, "idle")
+        # Preserve the actual observation bounds, not just a cached UI label.
+        # Only fresh, drift-proven samples can retire a missing receipt from
+        # an entirely earlier five-hour window.
+        return _result(latest_account, selected_pool, second, "idle") | {
+            "idle_observed_from":first["at"], "idle_observed_to":second["at"]}
 
     first_reset = first["five"]["reset"]
     second_reset = second["five"]["reset"]
-    if first_reset is not None and second_reset is not None and abs(first_reset - second_reset) <= 5:
+    # A repeated *expired* timestamp or two near-simultaneous reads (sleep
+    # interrupted, clock changed) cannot prove a live zero-use window.
+    if (first_reset is not None and second_reset is not None
+            and second["at"]-first["at"]>=20 and first["at"]<first_reset and second["at"]<second_reset
+            and first_reset<=first["at"]+_IDLE_WINDOW_SECONDS+_IDLE_TOLERANCE_SECONDS
+            and second_reset<=second["at"]+_IDLE_WINDOW_SECONDS+_IDLE_TOLERANCE_SECONDS
+            and second["week"]["reset"] is not None and abs(first_reset-second_reset)<=_RESET_DRIFT_TOLERANCE_SECONDS):
         return _result(latest_account, selected_pool, second, "active")
     return _result(latest_account, selected_pool, second)

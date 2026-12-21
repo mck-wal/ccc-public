@@ -101,7 +101,7 @@ def _responsive_toolbar(container, controls):
         widget.bind("<Configure>",schedule,add="+")
     schedule()
 def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None,*,radar=None,updater=None,update_notice=""):
-    from .overview import summary
+    from .overview import opening_wait_caption, summary
     from .hover_help import HoverHelp
     from .wheel_guard import install as install_wheel_guard, register_scroll_area
     from .scroll_viewport import FrameViewport
@@ -205,7 +205,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         number.pack(side="right")
         meter=ttk.Progressbar(card,maximum=100)
         meter.pack(fill="x",pady=8)
-        detail=label(card,"正在读取",9,MUTED)
+        detail=label(card,"正在读取",10,INK,True)
         detail.pack(fill="x")
         explain(card,"five" if i==0 else "week",include_children=True)
         gauges.append((number,meter,detail))
@@ -1120,7 +1120,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         nonlocal status_key,tip
         with store.lock:
             q=store.get("quota")
-            diagnostic=getattr(store,"diagnostics",{})
+            diagnostic=dict(getattr(store,"diagnostics",{}))
             desktop=diagnostic.get("codex_desktop")
             quota_unavailable=diagnostic.get("quota_unavailable",False)
             shared_host=diagnostic.get("codex_shared_host",False)
@@ -1142,6 +1142,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 root.after(1000,update)
                 return
         state={"idle":"窗口空闲","active":"窗口已开启","blocked":"额度受限","unknown":"待核实"}.get(q.get("state"),"正在读取")
+        five_boundary=q.get("five_reset")
+        if state=="窗口已开启" and not (type(five_boundary) in (int,float) and five_boundary>time()):
+            state="五小时窗口待复查"
         try:
             last=stamp(store.get("last_probe"),seconds=False)
             probe=store.get("next_probe")
@@ -1161,7 +1164,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         for k,(number,meter,detail) in zip(("five","week"),gauges):
             used=q.get(k+"_used")
             reset=q.get(k+"_reset")
-            if q.get("state")=="unknown":
+            if q.get("state")=="unknown" or quota_unavailable:
                 used=reset=None
             val=max(0,100-used) if used is not None else 0
             number.configure(text=f"剩余 {val:g}%" if used is not None else "—")
@@ -1169,8 +1172,14 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             number.configure(fg=GOLD if low else BLUE if k=="five" else GREEN)
             meter.configure(value=val,style=("Low" if low else "Five" if k=="five" else "Week")+".Horizontal.TProgressbar")
             try:
-                detail.configure(text="未开始计时" if k=="five" and q.get("state")=="idle" else
-                                 "重置  "+stamp(reset)+"    ·    "+countdown(reset) if reset else "等待核实额度")
+                if k=="five" and q.get("state") in ("idle","unknown"):
+                    window_line=opening_wait_caption(q,store.get("last_anchor"),enabled=store.get("timer"),
+                                      paused=store.get("paused"),now=time(),diagnostics=diagnostic)
+                elif k=="five" and q.get("state")=="active" and not (type(reset) in (int,float) and reset>time()):
+                    window_line="上次读数已到期 · 正在复查"
+                else:
+                    window_line="重置  "+stamp(reset)+"    ·    "+countdown(reset) if reset else "等待核实额度"
+                detail.configure(text=window_line,fg=(GOLD if quota_unavailable else INK if reset and used is not None else MUTED))
             except (OSError,OverflowError,TypeError,ValueError):
                 detail.configure(text="重置时间待确认")
         switches["wrap_enabled"].configure(text=f"五小时剩余 {store.get('wrap_at')}% 时提醒收尾")

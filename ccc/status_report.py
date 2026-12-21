@@ -3,7 +3,7 @@ from datetime import datetime
 from .clock_ui import format_dt, format_ts
 import time
 
-from .overview import summary
+from .overview import opening_wait_caption, summary
 from . import __version__
 
 
@@ -24,20 +24,12 @@ def _window(q,key):
     return f"剩余 {left:g}%，预计 {_stamp(q.get(key+'_reset'))} 重置"
 
 
-def _timer(q,anchor,paused,enabled,account,now):
-    if not enabled:
-        return "未开启"
-    if paused:
-        return "调度暂停"
-    if q.get("state")=="blocked":
-        return "等待限额解除"
-    if q.get("state")=="active":
-        return "窗口正在计时，无需再次触发"
-    if q.get("state")!="idle" or not account:
-        return "等待有效额度读数"
-    if anchor.get("account")==account and now-anchor.get("at",0)<18000 and not anchor.get("confirmed_reset"):
-        return "上次提交结果尚未确认，正在防止重复计时"
-    return "已确认空闲，优先处理到期任务，提交前将再次复核"
+def _timer(q,anchor,paused,enabled,now,diagnostics):
+    if enabled and not paused and not diagnostics.get("quota_unavailable") and q.get("state")=="active":
+        reset=q.get("five_reset")
+        return ("窗口正在计时，无需再次触发" if type(reset) in (float,int) and reset>now
+                else "等待重新核实当前窗口")
+    return opening_wait_caption(q,anchor,enabled=enabled,paused=paused,now=now,diagnostics=diagnostics)
 
 
 def render(store,now=None):
@@ -54,7 +46,7 @@ def render(store,now=None):
         queue,_=summary(store.queue_status(),q,paused)
         evidence=dict(store.diagnostics)
         recovery=get("recovery")
-        timer=_timer(q,anchor,paused,get("timer"),owner,now)
+        timer=_timer(q,anchor,paused,get("timer"),now,evidence)
         waiting=store.db.execute("select count(*) from pending_receipts").fetchone()[0]
         retry=get("retry_limit")
         scan=evidence.get("scan")

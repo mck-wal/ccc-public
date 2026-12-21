@@ -1,5 +1,5 @@
 from unittest import TestCase
-from ccc.quota_chart import series, remaining, fmt, thin, bounds
+from ccc.quota_chart import series, series_detail, quota_facts, remaining, fmt, thin, bounds
 from ccc.store import Store
 
 
@@ -18,7 +18,7 @@ class QuotaChartTests(TestCase):
         week,other=series(rows,"week")
         self.assertEqual(markers,[150])
         self.assertEqual(other,[])
-        self.assertEqual(five[0],[(100,6),(150,6),(150,100),(170,97)])
+        self.assertEqual(five[0],[(100,6),(150,6),(150,97),(170,97)])
         self.assertEqual(week[0],[(100,70),(170,69)])
 
     def test_week_reset(self):
@@ -41,6 +41,36 @@ class QuotaChartTests(TestCase):
         self.assertEqual(bounds(0,100,25,1000),(75,100))
         self.assertEqual(bounds(0,100,0),(0,100))
         self.assertEqual(bounds(5,5,25),(5,6))
+
+    def test_no_reset_from_a_clock_change_alone_or_noncontinuous_evidence(self):
+        for rows in (
+            [sample(100,80,150),sample(160,82,18160)],
+            [sample(100,0,150),sample(160,0,18160)],
+            [sample(100,80,150),sample(460,0,18460)],
+            [sample(100,80,150),sample(130,None,None),sample(160,0,18160)],
+            [sample(100,80,150),dict(sample(160,0,18160),account_key="other")],
+            [sample(100,80,150),sample(160,0,159)],
+            [sample(100,80,150),sample(160,1,151)],
+            [sample(100,80,250),sample(160,1,18160)],
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(series_detail(rows,"five")[1],[])
+
+    def test_reset_details_distinguish_reported_boundary_from_first_observed_recovery(self):
+        rows=[sample(100,84,150,97,300),sample(175,1,18175,0,604975)]
+        five=series_detail(rows,"five")[1][0]
+        week=series_detail(rows,"week")[1][0]
+        self.assertEqual((five.when,five.observed,five.before,five.after,five.early),(150,175,16,99,False))
+        self.assertEqual((week.when,week.observed,week.early),(175,175,True))
+        self.assertIn("16% → 99%（+83",five.label())
+        self.assertIn("首次观察到恢复",week.label())
+
+    def test_deadlines_are_not_fabricated_from_missing_or_idle_limits(self):
+        self.assertIn("已满额",quota_facts(sample(100,0,18100),"five"))
+        for limit in (None,True,99,10**99,float("nan"),"150"):
+            self.assertIn("未确认",quota_facts(sample(100,10,limit),"five"))
+        self.assertIn("预计重置",quota_facts(sample(100,10,150),"five"))
+        self.assertEqual(quota_facts(sample(100,None,150),"five"),"未记录")
 
     def test_downsampling_retains_extremes(self):
         points=[(i,50) for i in range(1500)]

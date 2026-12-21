@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, time as datetime_time, timedelta
 from .clock_ui import format_dt, format_ts
 import math
-from .quota_chart import History, remaining, fmt, paint, legend
+from .quota_chart import History, Readout, remaining, fmt, paint, legend
 import tkinter as tk
 from tkinter import messagebox, ttk
 from time import time
@@ -317,10 +317,10 @@ def _range_for(period, start_text, end_text, now=None):
     return since, until
 
 
-def draw_chart(canvas,rows,window=None):
+def draw_chart(canvas,rows,window=None,*,context_events=None):
     if not window or not window.get("reset"):
         return paint(canvas,[],0,1)
-    return paint(canvas,window["samples"],window["start"],window["reset"])
+    return paint(canvas,window["samples"],window["start"],window["reset"],context_events=context_events)
 
 
 def build(parent, store):
@@ -434,9 +434,7 @@ def build(parent, store):
     legend(chart_box)
     chart = tk.Canvas(chart_box,bg=BG,highlightthickness=0,height=185)
     chart.pack(fill="both",expand=True)
-    chart_caption=ttk.Label(chart_box,text="",foreground=MUTED)
-    chart_caption.pack(fill="x",pady=5)
-    chart.quota_report=lambda text:chart_caption.configure(text=text)
+    chart_caption=Readout(chart_box,chart).time
     hourly_tab = ttk.Frame(tabs, padding=6)
     session_tab = ttk.Frame(tabs, padding=6)
     opening_tab = ttk.Frame(tabs, padding=6)
@@ -559,7 +557,7 @@ def build(parent, store):
         scrolls = [(tree.xview(), tree.yview()) for tree in details] if same_window else None
         rows = window.get("usage", [])
         state["selected_rows"] = rows
-        draw_chart(chart, rows, window)
+        draw_chart(chart,rows,window,context_events=getattr(overview,"events",()))
         if not window.get("reset"):
             chart_caption.configure(text="缺少窗口边界，无法归属。可切换标签查看已有记录。")
         elif not window.get("samples"):
@@ -807,6 +805,6 @@ def build(parent, store):
     end_entry.bind("<Return>",apply_period)
     period_box.bind("<<ComboboxSelected>>", on_period_change)
     window_tree.bind("<<TreeviewSelect>>", update_selected)
-    chart.bind("<Configure>", lambda _event: draw_chart(chart, state["selected_rows"],
-                                                        selected_window()))
+    chart.bind("<Configure>", lambda _event: draw_chart(chart,state["selected_rows"],
+                                    selected_window(),context_events=getattr(overview,"events",())))
     return refresh

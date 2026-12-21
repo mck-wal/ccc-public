@@ -31,3 +31,36 @@ def summary(jobs, quota, paused):
         f"周额度剩余 {remaining('week_used')}｜{line}"
     )
     return line, tip[:110]
+
+def opening_wait_caption(q, anchor, *, enabled, paused, now, diagnostics=None):
+    """An idle quota reading is never a success or a submitted request."""
+    diagnostics = diagnostics or {}
+    if not enabled:
+        return "未开始计时 · 自动开窗关闭"
+    if paused:
+        return "未开始计时 · 调度暂停"
+    if diagnostics.get("quota_unavailable"):
+        return "当前额度未核实 · 等待重新读取"
+    if q.get("state") == "blocked":
+        return "未开启 · 等待额度恢复"
+    if q.get("state") != "idle":
+        return "等待核实五小时窗口"
+    anchor = anchor if isinstance(anchor, dict) else {}
+    at = anchor.get("at")
+    same_pending = (
+        isinstance(q.get("account"), str) and bool(q["account"])
+        and anchor.get("account") == q["account"] and anchor.get("pool") == q.get("pool")
+        and type(at) in (int, float) and 0 <= now - at < 18120
+        and not anchor.get("confirmed_reset")
+    )
+    if same_pending:
+        if diagnostics.get("opening_phase") == "accepted":
+            return "已受理 · 等待额度确认"
+        return "提交结果待核对 · 暂不重复发送"
+    phase = diagnostics.get("opening_phase")
+    retry_at = diagnostics.get("opening_retry_at")
+    if phase == "retry" and type(retry_at) in (int, float) and 0 < retry_at - now <= 180:
+        return "未开始计时 · 未提交，{} 秒后复查".format(max(1, int(retry_at - now + .999)))
+    if phase == "preflight":
+        return "未开始计时 · 提交前核对"
+    return "未开始计时 · 自动开窗复查中"

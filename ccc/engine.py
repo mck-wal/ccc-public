@@ -70,7 +70,10 @@ class SubmissionPaused(Exception):
     """The operator disabled dispatch before the receipt reservation."""
 
 class OpeningDeferred(Exception):
-    """The account's window changed during the last read-only check."""
+    """A verified before-send deferral, never an ambiguous write."""
+    def __init__(self,message,phase="retry",delay=5):
+        super().__init__(message)
+        self.phase,self.delay=phase,delay
 
 def probe_delay(attempt,exc):
     if attempt==1 and isinstance(exc,(RuntimeError,OSError)) and not isinstance(exc,PermissionError):
@@ -101,6 +104,21 @@ def _quota_reset(value):
     return int(value) if type(value) in (int,float) and 0<value<4102444800 else None
 
 
+def _new_idle_cycle(seen,q,now):
+    """An ambiguous OLD turn stays ambiguous; never replay it in its window."""
+    at=_quota_reset(seen.get("at"))
+    start=_quota_reset(q.get("idle_observed_from"))
+    end=_quota_reset(q.get("idle_observed_to"))
+    reset=_quota_reset(q.get("five_reset"))
+    week=_quota_percent(q.get("week_used"))
+    return (at is not None and start is not None and end is not None and reset is not None
+            and q.get("state")=="idle" and seen.get("account")==q.get("account")
+            and bool(q.get("pool")) and seen.get("pool")==q["pool"]
+            and _quota_percent(q.get("five_used"))==0 and week is not None and week<100
+            and at+18000+120 < start <= end <= now and 20<=end-start<=120
+            and now-end<=60 and abs(reset-end-18000)<120)
+
+
 def opening_can_reserve(seen, quota_state, now):
     """A confirmed old window must have actually reached its boundary."""
     if quota_state.get("state")!="idle" or not quota_state.get("account") or not quota_state.get("pool"):
@@ -109,7 +127,9 @@ def opening_can_reserve(seen, quota_state, now):
         return True
     prior=_quota_reset(seen.get("confirmed_reset"))
     next_reset=_quota_reset(quota_state.get("five_reset"))
-    return (seen.get("pool")==quota_state["pool"] and prior is not None
+    if prior is None:
+        return _new_idle_cycle(seen,quota_state,now)
+    return (seen.get("pool")==quota_state["pool"]
             and next_reset is not None and now>=prior and next_reset>prior+5)
 
 class Engine:
@@ -165,6 +185,9 @@ class Engine:
         self._receipt_threads={}
         self._async_receipts=getattr(api,"Rpc",None) is Rpc
         self.next_opening=0
+        self._opening_retry_count=0
+        self._opening_retry_due=None
+        self._opening_status("", "")
         self.opening_admitted_until=0
         self.business_admitted_until=0
         self.next_read=0
@@ -263,6 +286,9 @@ class Engine:
         return not self.s.get("paused") and self.s.get("recovery" if kind=="resume" else "queue")
     def probe(self,rpc):
         # Capture the account from the very same rate response. Never persist raw identifiers.
+        # A read already in progress when another lane reserves a turn cannot
+        # certify that later request. Carry forward only completed, newer reads.
+        anchor_at_start=self.s.get("last_anchor").get("at")
         outer=self
         observations=[]
         unavailable=[]
@@ -330,15 +356,20 @@ class Engine:
         # Never re-arm from an idle/moving reset estimate, stale sample, or weekly-only block.
         observed_now=False
         if same_anchor and seen.get("at") and not seen.get("confirmed_reset"):
-            for sample,at in ((q,now),(old,previous_at)):
+            for sample,at,valid_start in (
+                    (q,now,anchor_at_start==seen["at"]),
+                    (old,previous_at,(old.get("opening_anchor_at_read")==seen["at"]
+                                      if "opening_anchor_at_read" in old
+                                      else isinstance(previous_at,(int,float)) and previous_at>seen["at"]))):
                 end=_quota_reset(sample.get("five_reset"))
                 if (sample.get("account")==acct and sample.get("pool")==q["pool"] and observed_window(sample)
-                        and isinstance(at,(int,float)) and seen["at"]<=at<=now
+                        and valid_start and isinstance(at,(int,float)) and seen["at"]<=at<=now
                         and end is not None and at<end<=seen["at"]+18120 and end>seen["at"]):
                     current={**seen,"confirmed_reset":end,"window_confirmed_at":now,
                              "uncertain":False,"pool":q["pool"]}
                     observed_now=self.s.confirm_opening(seen,current,reset=end,confirmed_at=now)
                     break
+        q["opening_anchor_at_read"]=anchor_at_start
         self.s.set(**changes)
         message=describe(old,q,now)
         if message:
@@ -365,6 +396,16 @@ class Engine:
         self.next_read=now+(min(interval,until-now+1) if until and until>now else interval)
         if state in ("idle","unknown"):
             self.next_read=now+60
+        if observed_now:
+            self._opening_status("confirmed","已从额度读数确认计时")
+        elif self._opening_phase=="retry":
+            if state in ("active","blocked") or self.s.get("paused") or not self.s.get("timer"):
+                self._clear_opening_retry()
+                self._opening_status("","")
+            elif state=="unknown":
+                self._opening_status("retry","仍未确认空闲；等待下一次额度复查",self.next_read)
+        elif self._opening_phase=="confirmed" and not observed_window(q):
+            self._opening_status("","")
         if self.anchor:
             if observed_now:
                 self.s.log("已观察到五小时窗口开启；用量单独核对")
@@ -379,6 +420,8 @@ class Engine:
         self.s.report_status(quota_unavailable=False)
         return q
     def invalidate_account(self):
+        self._clear_opening_retry()
+        self._opening_status("","")
         self.owner=None
         self.sections_owner=None
         self.s.publish_native_sections('',None)
@@ -620,6 +663,24 @@ class Engine:
                 for f,v in saved.items():
                     setattr(self,f,v)
 
+    def _opening_status(self,phase,detail,when=None):
+        self._opening_phase=phase
+        self.s.report_status(opening_phase=phase,opening_detail=detail,opening_retry_at=when)
+
+    def _clear_opening_retry(self):
+        self._opening_retry_count=0
+        self._opening_retry_due=None
+
+    def _retry_unsent_opening(self,detail,delay):
+        # No turn was submitted. Retry promptly once, then back off under
+        # persistent incompatible/unstable server reads, never a send loop.
+        delay=max(delay,min(60,2**min(self._opening_retry_count,6)))
+        self._opening_retry_count=min(self._opening_retry_count+1,6)
+        self.next_opening=max(self.now()+delay,self.business_admitted_until)
+        self._opening_retry_due=self.next_opening
+        self.next_read=min(self.next_read,self.next_opening)
+        self._opening_status("retry",detail,self.next_opening)
+
     def _maybe_open(self,probe,q):
         if (self._opening_thread is not None or self._opening_work is not None
                 or self.now()<self.next_opening
@@ -631,6 +692,8 @@ class Engine:
             return
         dedicated=getattr(self.api,"opening_connection",None)
         if not callable(dedicated):  # In-process deterministic test adapter.
+            self._opening_retry_due=None
+            self._opening_status("preflight","正在核对开窗条件；尚未提交")
             work=self._opening_submit(probe,q)
             if work is not None:
                 self._opening_work=work
@@ -644,6 +707,8 @@ class Engine:
             worker=threading.Thread(target=self._opening_worker,args=(dedicated,dict(q),self.owner),
                                     name="CCC opening",daemon=True)
             self._opening_thread=worker
+            self._opening_retry_due=None
+            self._opening_status("preflight","正在核对开窗条件；尚未提交")
             try:
                 worker.start()
             except BaseException:
@@ -667,6 +732,7 @@ class Engine:
         return quota
 
     def _opening_worker(self,dedicated,q,owner):
+        anchor_before=self.s.get("last_anchor")
         try:
             with dedicated() as rpc:
                 reader=lambda sender:self._opening_quota(sender,owner,q["pool"])
@@ -680,7 +746,10 @@ class Engine:
                         self.stop.wait(.15)
         except Exception as exc:
             self.s.log("开窗专用服务无法确认 · "+type(exc).__name__)
-            self.next_opening=self.now()+120
+            if self.s.get("last_anchor")==anchor_before and not self.pulse_in_flight:
+                self._retry_unsent_opening("开窗专用连接未就绪",120)
+            elif self._opening_phase!="confirmed":
+                self._opening_status("pending","计时请求结果待核对；不会重复发送")
         finally:
             if self._opening_work is not None:
                 _,_,at,_=self._opening_work
@@ -695,21 +764,38 @@ class Engine:
         attempted_at=None
         def before_send():
             nonlocal attempted_at
-            latest=(reader or self.probe)(probe)
+            read=reader or self.probe
+            latest=read(probe)
+            # The scheduler already established idle. A contradictory, zero-use
+            # final sample is not a receipt. Take at most ONE more independent
+            # read on this same dedicated connection before discarding setup.
+            if (latest.get("state")=="unknown" and latest.get("five_used")==0
+                    and latest.get("account")==q["account"] and latest.get("pool")==q["pool"]
+                    and not self.stop.is_set() and self.s.get("timer") and not self.s.get("paused")
+                    and self.s.get("account")==q["account"] and self.s.get("pool")==q["pool"]
+                    and opening_can_reserve(self.s.get("last_anchor"),q,self.now())):
+                self._opening_status("preflight","末次读数未能确认空闲；正在复读，尚未提交")
+                latest=read(probe)
             if latest.get("account")!=q["account"] or latest.get("pool")!=q["pool"]:
                 raise RuntimeError("Account or quota pool changed before opening")
             with self.s.lock:
                 if (self.s.get("paused") or not self.s.get("timer") or self.stop.is_set()
                         or self.s.get("account")!=q["account"] or self.s.get("pool")!=q["pool"]):
-                    raise OpeningDeferred("开窗条件已变化，未提交计时请求")
+                    raise OpeningDeferred("自动开窗已暂停或设置已变化；未提交","")
                 at=self.now()
                 seen=self.s.get("last_anchor")
                 if latest.get("state")=="active":
-                    raise OpeningDeferred("已观察到五小时窗口启用，无需额外计时请求")
+                    raise OpeningDeferred("额度回读显示窗口正在计时；未另发开窗请求","")
                 if at<self.business_admitted_until:
-                    raise OpeningDeferred("刚有任务提交，短暂等待后复查五小时窗口")
+                    raise OpeningDeferred("刚有任务提交；未另发开窗请求，到时复查","retry",1)
+                if latest.get("state")=="blocked":
+                    raise OpeningDeferred("额度暂不可用；本次没有提交开窗请求","",30)
+                if latest.get("state")!="idle":
+                    raise OpeningDeferred("未确认五小时窗口空闲；本次没有提交，将自动复查")
                 if not opening_can_reserve(seen,latest,at):
-                    raise OpeningDeferred("已有开窗记录或未确认空闲，未提交计时请求")
+                    if seen and not seen.get("confirmed_reset"):
+                        raise OpeningDeferred("已有未核实的开窗请求；只复查，不重复提交","pending",20)
+                    raise OpeningDeferred("上次开窗边界尚未核实跨过；未提交，将自动复查")
                 if not self.s.reserve_opening(at,{"account":latest["account"],"pool":latest["pool"],
                         "at":at,"uncertain":True},expected_anchor=seen,
                         model=getattr(probe,"pulse_model",None),effort=getattr(probe,"pulse_effort",None),
@@ -718,12 +804,16 @@ class Engine:
                         week_before=_quota_percent(latest.get("week_used")),
                         five_reset_before=_quota_reset(latest.get("five_reset")),
                         week_reset_before=_quota_reset(latest.get("week_reset"))):
-                    raise RuntimeError("Opening reservation changed before send")
+                    raise OpeningDeferred("开窗记录在提交前发生变化；只复查，不重复提交","pending",5)
+                attempted_at=at  # the durable fence exists, even if a later operation fails
+                if seen and not seen.get("confirmed_reset") and _new_idle_cycle(seen,latest,at):
+                    self.s.log("上次开窗请求已跨过完整五小时，仍记为未确认；已实测新窗口空闲，单独申请本轮计时")
                 self.pulse_in_flight=True
                 # Briefly let quota readings catch up with a just-issued
                 # opening. Never hold a business lane for the whole turn.
                 self.opening_admitted_until=at+3
-                attempted_at=at
+                self._clear_opening_retry()
+                self._opening_status("pending","已保留本次发送记录；尚未取得受理回执")
         try:
             ref=self.api.trigger(probe,before_send=before_send)
             if attempted_at is None or not isinstance(ref,dict) or not all(
@@ -732,8 +822,13 @@ class Engine:
         except Exception as exc:
             if attempted_at is None and isinstance(exc,OpeningDeferred):
                 self.s.log(str(exc))
-                self.next_opening=max(self.now()+1,self.business_admitted_until)
-                self.next_read=min(self.next_read,self.next_opening)
+                if exc.phase=="retry":
+                    self._retry_unsent_opening(str(exc),exc.delay)
+                else:
+                    self._clear_opening_retry()
+                    self.next_opening=self.now()+exc.delay
+                    self.next_read=min(self.next_read,self.next_opening)
+                    self._opening_status(exc.phase,str(exc))
                 return None
             if attempted_at is not None:
                 self.s.mark_opening_uncertain(attempted_at)
@@ -749,15 +844,27 @@ class Engine:
             }.get(type(exc).__name__,type(exc).__name__)
             self.s.log(("开窗提交结果需核对，不重发 · " if attempted_at is not None
                         else "开窗尚未提交 · ")+reason)
-            self.next_opening=self.now()+(45 if attempted_at is not None else 120)
-            if attempted_at is not None:
+            if attempted_at is None:
+                self._retry_unsent_opening("尚未提交："+reason,120)
+            else:
+                self.next_opening=self.now()+45
+                self._opening_status("pending","计时请求是否受理尚不确定；只复查，不重复提交")
                 self.anchor=attempted_at
                 self.next_read=min(self.next_read,self.now()+20)
             return None
-        self.anchor=attempted_at
-        self.s.opening(attempted_at,thread_id=ref["thread_id"],turn_id=ref["turn_id"],turn_status="accepted")
-        self.s.log("计时请求已受理，等待额度回读")
-        self.next_read=self.now()+20
+        with self.s.lock:
+            self.s.opening(attempted_at,thread_id=ref["thread_id"],turn_id=ref["turn_id"],turn_status="accepted")
+            seen=self.s.get("last_anchor")
+            if seen.get("at")==attempted_at and seen.get("confirmed_reset"):
+                # The general probe can finish while turn/start is returning.
+                self.anchor=None
+                self._opening_status("confirmed","已从额度读数确认计时")
+                self.s.log("计时请求已受理；额度回读已确认窗口开启")
+            else:
+                self.anchor=attempted_at
+                self._opening_status("accepted","计时请求已受理；尚未确认窗口开始计时")
+                self.s.log("计时请求已受理，等待额度回读")
+                self.next_read=min(self.next_read,self.now()+20)
         return (probe,ref,attempted_at,time.monotonic()+95)
 
     def _close_opening(self):
@@ -1621,6 +1728,16 @@ class Engine:
             busy.update(self._submitting)
         due=any(j["kind"] not in busy and j["thread_id"] not in claimed
                 and _job_lane(j) not in self._job_workers and self.eligible(j,index) for j in jobs)
+        # A concurrent main probe may have overwritten next_read after the
+        # dedicated preflight deferred. Consume its wake deadline once; keep
+        # other lanes independent and do not force immediate re-polls forever.
+        with self.s.lock:
+            retry_due=self._opening_retry_due
+            if retry_due is not None and self._opening_thread is None:
+                if not self.stop.is_set() and self.s.get("timer") and not self.s.get("paused"):
+                    self.next_read=min(self.next_read,retry_due)
+                if now>=retry_due:
+                    self._opening_retry_due=None
         if now>=self.next_read or (due and not self.retry and self.snap.get("state") in ("active","idle")):
             with self.connection(isolated=True) as rpc:
                 self.schedule(rpc)

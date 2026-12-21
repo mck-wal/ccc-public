@@ -1,5 +1,6 @@
 """Local remaining-quota series. No polling or API calls from this view."""
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from itertools import groupby
 from .clock_ui import format_ts
 import math
@@ -14,6 +15,7 @@ LINES=(("five",BLUE),("week",VIOLET))
 NAMES={"five":"五小时","week":"每周"}
 WASH={"five":"#192939","week":"#272237"}
 PANEL="#161c26"
+TIME_INK="#ddeafb"
 MAX_GAP=300
 ZOOM={"6 小时":21600,"24 小时":86400,"7 天":604800,"30 天":2592000,"全部":0}
 
@@ -31,9 +33,30 @@ def stamp(t,pattern="%m-%d %H:%M"):
     return format_ts(t,pattern)
 
 
-def series(rows,key):
-    """Split missing spans. Insert a full reset only across a verified period boundary."""
-    segments,markers=[],[]
+@dataclass(frozen=True)
+class Reset:
+    key: str
+    when: float             # scheduled boundary or, for early recovery, observation
+    observed: float
+    before: float          # measured remaining percentages, NOT theoretical 100%
+    after: float
+    early: bool
+
+    def label(self):
+        kind="首次观察到恢复" if self.early else "重置"
+        return (f"{NAMES[self.key]} · {stamp(self.when, '%m-%d %H:%M:%S')} {kind}  "
+                f"{fmt(self.before)} → {fmt(self.after)}（+{self.after-self.before:g} 个百分点）")
+
+
+def reset_epoch(row,key):
+    end=row.get(key+"_reset")
+    if type(end) in (int,float) and math.isfinite(end) and 0<end<253402214400:
+        return end
+
+
+def series_detail(rows,key):
+    """Evidence is adjacent snapshots of the same quota, not the passage of time."""
+    segments,events=[],[]
     previous=None
     for row in rows:
         t=row["ts"]
@@ -41,25 +64,44 @@ def series(rows,key):
         if left is None:
             previous=None
             continue
-        end=row.get(key+"_reset")
-        if type(end) not in (int,float) or not math.isfinite(end):
-            end=None
-        if previous is None or t-previous[0]>MAX_GAP:
+        end=reset_epoch(row,key)
+        owner=row.get("account_key") or row.get("account_id")
+        if previous is None or not 0<t-previous[0]<=MAX_GAP or previous[3]!=owner:
             segments.append([])
         else:
-            last,old,limit=previous
-            if limit and end and end>limit+2 and last<=limit<=t:
-                if old<100:
-                    # The time is the reported reset, not the first post-reset sample.
-                    segments[-1].extend(((limit,old),(limit,100)))
-                    markers.append(limit)
-            elif limit and end and abs(end-limit)>2 and old<100 and left==100:
-                # An early reset was observed, but its exact time is unknown.
-                segments[-1].append((t,old))
-                markers.append(t)
+            last,old,limit,_=previous
+            if limit and end and end>max(t,limit+2) and left>old:
+                normal=last<limit<=t
+                early=limit>t and left==100
+                if normal or early:
+                    when=t if early else limit
+                    segments[-1].append((when,old))
+                    if when!=t:
+                        segments[-1].append((when,left))
+                    events.append(Reset(key,when,t,old,left,early))
         segments[-1].append((t,left))
-        previous=(t,left,end)
-    return segments,markers
+        previous=(t,left,end,owner)
+    return segments,events
+
+
+def series(rows,key):
+    segments,events=series_detail(rows,key)
+    return segments,[e.when for e in events]
+
+
+def quota_facts(row,key):
+    if not row:
+        return ""
+    left=remaining(row.get(key))
+    if left is None:
+        return "未记录"
+    end=reset_epoch(row,key)
+    # A full idle account's reset can slide with every poll. This is not a deadline.
+    if left==100:
+        return f"剩余 {fmt(left)} · 已满额"
+    if end and end>row["ts"]:
+        return f"剩余 {fmt(left)} · 预计重置 {stamp(end)}"
+    return f"剩余 {fmt(left)} · 重置时间未确认"
 
 
 def bounds(first,last,length,right=None):
@@ -127,23 +169,42 @@ def trend(points, pixels_per_second):
     return out
 
 
+def chart_font(canvas, role, size):
+    attr="quota_font_"+role
+    if not hasattr(canvas,attr):
+        setattr(canvas,attr,tkfont.Font(root=canvas,family=FONT,size=size,weight="bold"))
+    return getattr(canvas,attr)
+
+
 class Frame:
     """Two vertically separate scales share exactly the same time coordinates."""
-    def __init__(self, canvas, mini=False):
+    def __init__(self, canvas, mini=False, dated=False):
         w, h = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
         s = self.scale = max(.8, canvas.winfo_fpixels("1i") / 96)
         self.w, self.h, self.mini = w, h, mini
-        self.left = 2 if mini else min(w*.24, round(77*s))
+        self.left = 2 if mini else min(w*.23, round(96*s))
         self.right = max(self.left+1, w-(2 if mini else min(w*.23, round(75*s))))
         if mini:
             self.bands = {key:(5, max(6,h-5)) for key, _ in LINES}
+            self.axis_y=h
         else:
-            axis = min(h*.23, 40*s)
-            available = max(1, h-axis)
-            pad = min(available*.115, 15*s)
-            self.bands = {key:(available*i/2+pad, available*(i+1)/2-pad)
-                          for i, (key, _) in enumerate(LINES)}
-        self.axis_y = max(b for a,b in self.bands.values()) + (0 if mini else pad + 2*s)
+            self.axis_font=chart_font(canvas,"axis",10)
+            self.label_font=chart_font(canvas,"sample",10)
+            self.badge_half=self.label_font.metrics("linespace")/2+2*s
+            line=self.axis_font.metrics("linespace")
+            # Measure actual Tk font metrics. A percentage of canvas height
+            # alone cannot reserve two lines at Windows 125%/150% DPI.
+            multiline=dated and h>=2*line+4*self.badge_half+16*s
+            self.axis_pattern=("%m-%d\n%H:%M" if multiline else "%m-%d" if dated else "%H:%M")
+            axis=line*(2 if multiline else 1)+max(5,round(6*s))
+            self.show_axis=h>=axis+28*s
+            available=max(1,h-(axis if self.show_axis else 0))
+            top=min(self.badge_half+1,available*.22)
+            floor=available-min(4*s,available*.08)
+            middle=(top+floor)/2
+            gap=min((self.badge_half+1)*2,available*.24)
+            self.bands={"five":(top,middle-gap/2),"week":(middle+gap/2,floor)}
+            self.axis_y=available+max(1,s)
 
     def x(self, t, start, end):
         return self.left+(t-start)*(self.right-self.left)/max(1,end-start)
@@ -174,7 +235,7 @@ class Probe:
     """One reusable canvas overlay; both overall history and window details use it."""
     def __init__(self, canvas):
         self.canvas=canvas
-        self.font=tkfont.Font(root=canvas,family=FONT,size=9,weight="bold")
+        self.font=chart_font(canvas,"sample",10)
         self.pointer=None
         self.shown=None
         canvas.bind("<Motion>",self.motion,add="+")
@@ -208,6 +269,9 @@ class Probe:
         self.shown=state
         canvas.delete("quota-probe")
         report=getattr(canvas,"quota_report",None)
+        facts=getattr(canvas,"quota_sample",None)
+        if facts:
+            facts(self.rows[idx] if idx is not None else None)
         if idx is None:
             if report:
                 report("此处没有采样" if hover and self.rows else "")
@@ -227,7 +291,7 @@ class Probe:
                 # out of the data region so it cannot suggest a sample position.
                 top,bottom=f.bands[key]
                 canvas.create_text((f.right+f.w)/2,(top+bottom)/2,
-                                   text="未记录",fill=SOFT,font=(FONT,8),
+                                   text="未记录",fill=TIME_INK,font=(FONT,9),
                                    tags=("quota-probe","quota-unknown-"+key))
                 continue
             cy=f.y(key,val)
@@ -255,18 +319,58 @@ class Probe:
         c.create_oval(x-r,y-r,x+r,y+r,fill=color,outline=BG,width=max(1,s),tags=tags+("quota-point-"+key,))
 
 
-def paint(canvas,rows,start,end,mini=False):
+def reset_marks(canvas,events,key,color,frame,start,end):
+    """Per-lane reset lines, most recent readable labels win when zoomed out.
+
+    The accompanying picker keeps every event, including overlapping labels.
+    """
+    if not events:
+        return
+    left,right,s=frame.left,frame.right,frame.scale
+    top,bottom=frame.bands[key]
+    font=chart_font(canvas,"marker",9)
+    next_left=right+10*s
+    last_x=None
+    for event in reversed(events):
+        x=frame.x(event.when,start,end)
+        if last_x is not None and last_x-x<2*s:
+            continue
+        last_x=x
+        tags=("reset","reset-"+key)
+        canvas.create_line(x,top,x,bottom,fill=color,dash=(3,3),width=max(1,s),tags=tags)
+        y=frame.y(key,event.after)
+        radius=3*s
+        canvas.create_oval(x-radius,y-radius,x+radius,y+radius,fill=BG,outline=color,
+                           width=max(1,s),tags=tags)
+        label=("观察恢复 " if event.early else "重置 ")+stamp(event.when,"%H:%M")
+        width=font.measure(label)
+        tx=max(left,min(x+4*s,right-width))
+        if right-left>=width and tx+width+4*s<=next_left:
+            label_h=font.metrics("linespace")
+            # On a short viewport reserve the first strip INSIDE the band.
+            # An opaque backing separates the time from the quota curve.
+            ly=top-label_h-1*s if top>=label_h+1*s else top+2*s
+            canvas.create_rectangle(tx-1,ly,tx+width+1,ly+label_h,fill=BG,outline="",tags=tags)
+            canvas.create_text(tx,ly,anchor="nw",text=label,font=font,fill=color,
+                               tags=tags+("reset-label",))
+            next_left=tx
+
+
+def paint(canvas,rows,start,end,mini=False,*,context_events=None):
     canvas.delete("all")
-    frame=Frame(canvas,mini)
+    span=max(1,end-start)
+    dated=not mini and (span>=86400 or stamp(start,"%m-%d")!=stamp(end,"%m-%d"))
+    frame=Frame(canvas,mini,dated)
     w,h,s=frame.w,frame.h,frame.scale
     left,right=frame.left,frame.right
-    span=max(1,end-start)
     # Window-detail inputs can contain boundary samples outside the selected interval.
     if rows and (rows[0]["ts"]<start or rows[-1]["ts"]>end):
         rows=[row for row in rows if start<=row["ts"]<=end]
     if not rows:
         if not mini:
             canvas.create_text(w/2,h/2,text="这一时段没有额度记录",fill=SOFT,font=(FONT,10))
+            if getattr(canvas,"quota_resets",None):
+                canvas.quota_resets([e for e in context_events or () if start<=e.when<=end])
             if hasattr(canvas,"quota_probe"):
                 canvas.quota_probe.update([],start,end,frame)
         return left,right
@@ -274,21 +378,24 @@ def paint(canvas,rows,start,end,mini=False):
         for key,color in LINES:
             top,bottom=frame.bands[key]
             canvas.create_rectangle(left,top,right,bottom,outline="",fill=PANEL)
-            canvas.create_text(7*s,(top+bottom)/2,text=NAMES[key],anchor="w",fill=color,font=(FONT,9,"bold"))
+            canvas.create_text(5*s,(top+bottom)/2,text=NAMES[key],anchor="w",fill=color,font=(FONT,10,"bold"))
             for v in (0,50,100):
                 y=frame.y(key,v)
                 canvas.create_line(left,y,right,y,fill=GRID,dash=(2,5) if v==50 else ())
                 if v in (0,100) and bottom-top>23*s:
-                    canvas.create_text(left-4*s,y,text=str(v),anchor="e",fill=SOFT,font=(FONT,8))
-        n=max(1,min(7,int((right-left)//max(1,135*s))))
-        pattern="%m-%d\n%H:%M" if span>=86400 or stamp(start,"%d")!=stamp(end,"%d") else "%H:%M"
+                    canvas.create_text(left-4*s,y,text=f"{v}%",anchor="e",fill=TIME_INK,font=(FONT,9))
+        pattern=frame.axis_pattern
+        spacing=max(135*s,frame.axis_font.measure("下午 12:00")+26*s)
+        n=max(1,min(7,int((right-left)//spacing))) if frame.show_axis else -1
         for i in range(n+1):
             t=start+span*i/n
             canvas.create_text(frame.x(t,start,end),frame.axis_y,
                                anchor="nw" if i==0 else "ne" if i==n else "n",
-                               text=stamp(t,pattern),font=(FONT,8),fill=SOFT,justify="center")
+                               text=stamp(t,pattern),font=frame.axis_font,fill=TIME_INK,justify="center",
+                               tags=("quota-axis-time",))
+    found=[]
     for key,color in LINES:
-        parts,markers=series(rows,key)
+        parts,events=series_detail(rows,key)
         for segment in parts:
             pts=trend(thin(segment,max(1,int(right-left)),start,end),(right-left)/span)
             coords=[v for t,p in pts for v in (frame.x(t,start,end),frame.y(key,p))]
@@ -304,11 +411,13 @@ def paint(canvas,rows,start,end,mini=False):
                 r=1 if mini else max(1.6,1.6*s)
                 canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=color,outline="",tags=(key,"quota-isolated"))
         if not mini:
-            for t in markers:
-                cx,cy=frame.x(t,start,end),frame.y(key,100)
-                r=3*s
-                canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=BG,outline=color,width=max(1,s),tags=("reset",))
+            if context_events is not None:
+                events=[ev for ev in context_events if ev.key==key and start<=ev.when<=end]
+            reset_marks(canvas,events,key,color,frame,start,end)
+            found.extend(events)
     if not mini:
+        if getattr(canvas,"quota_resets",None):
+            canvas.quota_resets(sorted(found,key=lambda e:e.when,reverse=True))
         if not hasattr(canvas,"quota_probe"):
             canvas.quota_probe=Probe(canvas)
         canvas.quota_probe.update(rows,start,end,frame)
@@ -316,10 +425,55 @@ def paint(canvas,rows,start,end,mini=False):
 
 
 def legend(parent):
-    note=ttk.Label(parent,text="剩余额度 · 两行使用同一时间轴和 0–100% 刻度；曲线连接采样点，断开处为缺测。",
-                   foreground=SOFT,font=(FONT,9))
+    note=ttk.Label(parent,text="曲线是剩余额度，断线是缺测；彩色竖虚线表示采样确认的重置或恢复。",
+                   foreground=TIME_INK,font=(FONT,10))
     note.pack(anchor="w",pady=(2,5))
     return note
+
+
+class Readout:
+    """One stable, responsive readout for both the overview and single-window chart."""
+    def __init__(self,parent,canvas):
+        box=self.box=ttk.Frame(parent)
+        box.pack(fill="x",pady=(5,2))
+        self.time=ttk.Label(box,font=(FONT,11,"bold"),foreground=INK)
+        self.time.pack(fill="x")
+        lane=ttk.Frame(box)
+        lane.pack(fill="x",pady=(2,3))
+        self.parts={}
+        for i,(key,color) in enumerate(LINES):
+            lane.columnconfigure(i,weight=1,uniform="quota-fact")
+            label=ttk.Label(lane,foreground=color,font=(FONT,10),anchor="nw",justify="left")
+            label.grid(row=0,column=i,sticky="nw",padx=(0,6))
+            self.parts[key]=label
+        lane.bind("<Configure>",lambda e:[x.configure(wraplength=max(100,e.width//2-12))
+                                          for x in self.parts.values()])
+        events=ttk.Frame(box)
+        events.pack(fill="x")
+        self.heading=ttk.Label(events,text="区间重置",font=(FONT,10,"bold"),foreground=TIME_INK)
+        self.heading.pack(side="left",padx=(0,8))
+        self.picker=ttk.Combobox(events,state="disabled",width=1,font=(FONT,10))
+        self.picker.pack(side="left",fill="x",expand=True)
+        self.events=None
+        self.update_events([])
+        self.update_row(None)
+        canvas.quota_report=lambda status:self.time.configure(text=status)
+        canvas.quota_sample=self.update_row
+        canvas.quota_resets=self.update_events
+
+    def update_row(self,row):
+        for key,_ in LINES:
+            self.parts[key].configure(text=f"{NAMES[key]}　{quota_facts(row,key)}" if row else "")
+
+    def update_events(self,events):
+        if self.events==events:
+            return
+        self.events=events
+        labels=[e.label() for e in events]
+        prev=self.picker.get()
+        self.heading.configure(text=f"区间重置 · {len(events)} 次")
+        self.picker.configure(values=labels,state="readonly" if events else "disabled")
+        self.picker.set(prev if prev in labels else labels[0] if labels else "没有采样证实的重置")
 
 
 
@@ -340,7 +494,7 @@ class History:
         head=ttk.Frame(parent)
         head.pack(fill="x",before=bar,pady=(0,6))
         ttk.Label(head,text="剩余额度趋势",font=(FONT,12,"bold")).pack(side="left")
-        self.period=ttk.Label(head,font=(FONT,9),foreground=SOFT)
+        self.period=ttk.Label(head,font=(FONT,11,"bold"),foreground=TIME_INK)
         self.period.pack(side="left",padx=(12,0))
         for label,cmd in (("回到最新",self.latest),("向后  ›",lambda:self.move(.8)),("‹  向前",lambda:self.move(-.8))):
             ttk.Button(bar,text=label,command=cmd).pack(side="right",padx=(5,0))
@@ -348,17 +502,42 @@ class History:
         combo.pack(side="right",padx=4)
         combo.bind("<<ComboboxSelected>>",self.change_zoom)
         ttk.Label(bar,text="显示跨度",foreground=SOFT).pack(side="right")
-        legend(parent)
+        self.key=legend(parent)
         self.plot=tk.Canvas(parent,height=225,bg=BG,highlightthickness=0,cursor="hand2",takefocus=True)
-        self.plot.pack(fill="both",expand=True)
-        self.info=ttk.Label(parent,foreground=SOFT)
-        self.info.pack(fill="x",pady=6)
-        self.mini=tk.Canvas(parent,bg=BG,height=51,highlightthickness=0,cursor="hand2")
-        self.mini.pack(fill="x")
+        compact=[None]
+        def reflow(event):
+            if event.widget is not parent:
+                return
+            small=event.height < 445*max(.8,parent.winfo_fpixels("1i")/96)
+            if compact[0]==small:
+                return
+            compact[0]=small
+            if small:
+                # The scrollbar still exposes the whole range on small displays.
+                head.pack_forget()
+                bar.pack_configure(pady=(0,3))
+                self.key.pack_forget()
+                self.mini.pack_forget()
+            else:
+                head.pack(fill="x",before=bar,pady=(0,6))
+                bar.pack_configure(pady=(0,6))
+                self.key.pack(fill="x",anchor="w",pady=(2,5),after=bar)
+                self.mini.pack(side="bottom",fill="x",after=self.scroll)
+        parent.bind("<Configure>",reflow,add="+")
+        self.readout=Readout(parent,self.plot)
+        self.info=self.readout.time
+        self.mini=tk.Canvas(parent,bg=BG,height=29,highlightthickness=0,cursor="hand2")
         self.scroll=ttk.Scrollbar(parent,orient="horizontal",command=self.scroll_to)
-        self.scroll.pack(fill="x",pady=(3,4))
-        self.extent=ttk.Label(parent,foreground=SOFT)
-        self.extent.pack(fill="x")
+        self.extent=ttk.Label(parent,foreground=TIME_INK,font=(FONT,10,"bold"))
+        # Allocate real footer space before the elastic drawing surface. Pack's
+        # default top-down layout otherwise silently unmaps the timestamp at
+        # the app's minimum height, even though the chart could shrink instead.
+        self.readout.box.pack_forget()
+        self.extent.pack(side="bottom",fill="x")
+        self.scroll.pack(side="bottom",fill="x",pady=(2,1))
+        self.mini.pack(side="bottom",fill="x")
+        self.readout.box.pack(side="bottom",fill="x",pady=(3,1))
+        self.plot.pack(fill="both",expand=True)
         for canvas in (self.plot,self.mini):
             canvas.bind("<Configure>",self.resize)
             canvas.bind("<ButtonPress-1>",self.press)
@@ -369,13 +548,13 @@ class History:
             canvas.bind("<Left>",lambda e:self.move(-.25))
             canvas.bind("<Right>",lambda e:self.move(.25))
             canvas.bind("<End>",lambda e:self.latest())
-        self.plot.quota_report=lambda text:self.info.configure(text=text)
 
     def set_rows(self,rows):
         if self.rows==rows and self.times:
             return
         self.rows=rows
         self.times=[r["ts"] for r in rows]
+        self.events=tuple(ev for key,_ in LINES for ev in series_detail(rows,key)[1])
         self.refresh_overview=True
         self.schedule()
 
@@ -460,7 +639,7 @@ class History:
         a,b=self.view()
         self.plot_range=(a,b)
         segment=self.rows[bisect_left(self.times,a):bisect_right(self.times,b)]
-        self.widths=paint(self.plot,segment,a,b)
+        self.widths=paint(self.plot,segment,a,b,context_events=getattr(self,"events",()))
         self.mini.delete("selection")
         if not self.times:
             self.period.configure(text="暂无额度记录")

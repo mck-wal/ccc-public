@@ -1,5 +1,5 @@
 import unittest
-from ccc.overview import summary
+from ccc.overview import opening_wait_caption, summary
 from ccc.store import Store
 
 class QueueOverview(unittest.TestCase):
@@ -27,3 +27,23 @@ class QueueOverview(unittest.TestCase):
         self.assertEqual(s.queue_status(),[dict(state="wait",kind="new")])
         s.action(job,"cancel")
         self.assertEqual(s.queue_status(),[])
+
+class OpeningOverview(unittest.TestCase):
+    def test_idle_never_claims_receipt_or_success_for_old_anchor(self):
+        q={"state":"idle","account":"owner","pool":"codex"}
+        anchor={"account":"owner","pool":"codex","at":95,"confirmed_reset":99}
+        def label(**diag):
+            return opening_wait_caption(q,anchor,enabled=True,paused=False,now=100,diagnostics=diag)
+        self.assertIn("未开始计时",label(opening_phase="confirmed"))
+        self.assertIn("12 秒后复查",label(opening_phase="retry",opening_retry_at=112))
+        self.assertIn("未核实",label(quota_unavailable=True,opening_phase="confirmed"))
+
+    def test_current_pending_does_not_turn_into_success(self):
+        q={"state":"idle","account":"owner","pool":"codex"}
+        anchor={"account":"owner","pool":"codex","at":95,"uncertain":True}
+        def label(**diag):
+            return opening_wait_caption(q,anchor,enabled=True,paused=False,now=100,diagnostics=diag)
+        self.assertIn("暂不重复发送",label())
+        self.assertEqual(label(opening_phase="accepted"),"已受理 · 等待额度确认")
+        anchor["pool"]="different"
+        self.assertIn("未开始计时",label(opening_phase="accepted"))

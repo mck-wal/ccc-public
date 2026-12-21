@@ -123,7 +123,7 @@ class Navigation:
         top.pack(fill="x",pady=(0,16))
         self.heading=tk.Label(top,bg=BG,fg=INK,font=(FONT,16,"bold"))
         refresh=ttk.Button(top,text="刷新额度",style="Quiet.TButton",command=lambda:wake(True))
-        self.health=tk.Label(top,bg=BG,fg=SOFT,font=(FONT,9),anchor="w",justify="left")
+        self.health=tk.Label(top,bg=BG,fg=SOFT,font=(FONT,10),anchor="w",justify="left")
         top.columnconfigure(1,weight=1)
         self.heading.grid(row=0,column=0,sticky="w")
         refresh.grid(row=0,column=2,sticky="e")

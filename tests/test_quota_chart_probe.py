@@ -124,7 +124,7 @@ class ChartReadouts(unittest.TestCase):
         points=list(zip(coords[::2],coords[1::2]))
         reset_x=f.x(135,100,960)
         ys=[y for x,y in points if x==reset_x]
-        self.assertEqual(ys,[f.y("five",20),f.y("five",100)])
+        self.assertEqual(ys,[f.y("five",20),f.y("five",98)])
         self.assertTrue(any(x0!=x1 and y0!=y1 for (x0,y0),(x1,y1) in zip(points,points[1:])))
         self.assertTrue(c.find_withtag("reset"))
         draw_chart(c,[])
@@ -148,3 +148,102 @@ class ChartReadouts(unittest.TestCase):
         self.root.update()
         self.assertEqual(self.values("five"),["0%"])
         self.assertFalse(c.find_withtag("quota-cursor"))
+
+    def test_shared_readout_keeps_all_events_and_shows_actual_sample_values(self):
+        from ccc.quota_chart import Readout
+        c=self.canvas
+        c.configure(height=220)
+        panel=Readout(self.root,c)
+        self.root.geometry("800x420")
+        self.root.update()
+        paint(c,self.rows,100,960)
+        self.assertEqual(len(panel.events),1)
+        self.assertIn("20% → 98%",panel.picker.get())
+        self.assertTrue(c.find_withtag("reset-five"))
+        self.assertFalse(c.find_withtag("reset-week"))
+        self.assertTrue(c.find_withtag("quota-axis-time"))
+        f=c.quota_probe.frame
+        c.quota_probe.show(f.x(125,100,960))
+        self.assertIn("选中采样",panel.time.cget("text"))
+        self.assertIn("剩余 20%",panel.parts["five"].cget("text"))
+        self.assertIn("预计重置",panel.parts["five"].cget("text"))
+        self.assertIn("重置时间未确认",panel.parts["week"].cget("text"))
+        paint(c,[],0,1)
+        self.assertEqual(panel.events,[])
+        self.assertEqual(panel.parts["five"].cget("text"),"")
+
+    def test_reset_at_viewport_edge_uses_adjacent_evidence_but_never_exposes_an_outside_sample(self):
+        from ccc.quota_chart import series_detail
+        c=self.canvas
+        self.root.geometry("900x240")
+        self.root.update()
+        resets=series_detail(self.rows,"five")[1]
+        shown=[]
+        c.quota_resets=shown.extend
+        draw_chart(c,[],{"start":135,"reset":600,"samples":self.rows[2:4]},context_events=resets)
+        self.assertEqual([event.when for event in shown],[135])
+        self.assertTrue(c.find_withtag("reset-five"))
+        self.assertEqual(c.quota_probe.times,[155,600])
+        shown.clear()
+        paint(c,self.rows[2:4],136,600,context_events=resets)
+        self.assertFalse(shown)
+        self.assertFalse(c.find_withtag("reset-five"))
+
+
+class QuotaPageLayout(unittest.TestCase):
+    def check_layout(self,requested_scaling):
+        from time import time
+        from ccc.dashboard import Navigation,theme
+        from ccc.windows_ui import build
+        from tests.test_appointment_ui import walk
+        try:
+            root=tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        saved=root.tk.call("tk","scaling")
+        self.addCleanup(root.tk.call,"tk","scaling",saved)
+        if requested_scaling:
+            root.tk.call("tk","scaling",requested_scaling)
+        scale=root.winfo_fpixels("1i")/96
+        theme(root,scale)
+        tabs=Navigation(root,scale,lambda *_:None)
+        for title in ("概览","用量统计","自动开启用量"):
+            tabs.page(title)
+        page=tabs.page("额度历史")
+        tabs.select(page)
+        now=int(time())
+        class Source:
+            def usage_rows(self,since): return []
+            def openings(self,since): return []
+            def history(self,since):
+                return [dict(ts=t,five=used,week=20,five_reset=end,week_reset=now+86400)
+                        for t,used,end in ((now-340,82,now-180),(now-120,2,now+17820),
+                                           (now-10,8,now+17820))]
+        refresh=build(page,Source())
+        for w,h in [(1030,650),(1460,850)]:
+            root.geometry(f"{w}x{h}")
+            root.update()
+            refresh()
+            root.update()
+            chart=next(widget for widget in walk(page) if hasattr(widget,"quota_probe") and widget.winfo_ismapped())
+            panel=chart.quota_sample.__self__
+            extent=next(widget for widget in walk(page) if "text" in widget.keys() and str(widget.cget("text")).startswith("总览    "))
+            self.assertIn("预计重置",panel.parts["week"].cget("text"))
+            for item in (chart,panel.time,panel.picker,extent):
+                self.assertTrue(item.winfo_ismapped(),f"{w}x{h}: {item} is not visible")
+                bottom=item.winfo_rooty()+item.winfo_height()
+                self.assertLessEqual(bottom,root.winfo_rooty()+root.winfo_height())
+            for tick in chart.find_withtag("quota-axis-time"):
+                self.assertLessEqual(chart.bbox(tick)[3],chart.winfo_height())
+            self.assertTrue(chart.find_withtag("quota-axis-time"))
+            self.assertGreater(chart.winfo_height(),95)
+            print(f"quota geometry {w}x{h}: chart {chart.winfo_width()}x{chart.winfo_height()}, "
+                  f"sample {panel.time.winfo_height()}px, footer baseline "
+                  f"{extent.winfo_rooty()+extent.winfo_height()-root.winfo_rooty()}px",flush=True)
+
+    def test_dates_and_probe_visible_in_real_navigation_at_two_desktop_sizes(self):
+        self.check_layout(None)
+
+    def test_dates_and_probe_not_clipped_at_windows_126dpi(self):
+        self.check_layout(1.75)
