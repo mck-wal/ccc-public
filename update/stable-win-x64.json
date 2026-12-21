@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "platform": "windows-x64",
+  "tag": "v0.52.26",
+  "asset_name": "CCC-0.52.26-Windows-x64.zip",
+  "asset_size": 15787289,
+  "sha256": "e1be83f116ce52cbb79487886dec0d387bff6d1ba2ff19cf87a09f41af5a13bc",
+  "notes": "- 检查更新优先读取 GitHub 上的公开稳定版清单，不再请求 GitHub 匿名 REST API。清单不可用时，查询同一仓库的官方发行页。\n- 不需要 GitHub 账号、令牌或第三方服务器。清单用于版本提示，不用于授权自动安装；仍从官方发行页手动下载安装。\n- 发布顺序：先发布并核对正式 Windows x64 附件，再用 `packaging/update_manifest.py` 生成清单并刷新公开仓 `update/stable-win-x64.json`，避免提示下载尚未发布的版本。"
+}
