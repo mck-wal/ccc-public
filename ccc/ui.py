@@ -22,8 +22,18 @@ def countdown(t):
     sec=max(0,int(t-time()+.99))
     h,r=divmod(sec,3600)
     return f"{h:02}:{r//60:02}:{r%60:02}"
+def _main_window_size(work,scale):
+    # Tk's screen geometry includes the taskbar and can describe the wrong
+    # monitor. Keep the normal chrome visible even at a high display scale.
+    l,t,r,b=work
+    w=max(1,r-l)
+    h=max(1,b-t)
+    width=max(1,min(round(1310*scale),w-max(24,round(36*scale))))
+    height=max(1,min(round(850*scale),h-max(40,round(48*scale))))
+    return width,height
+
 def label(parent,text,size=10,color=INK,bold=False,bg=PANEL,**kw):
-    return tk.Label(parent,text=text,bg=bg,fg=color,font=(FONT,size,"bold" if bold else "normal"),anchor="w",**kw)
+    return tk.Label(parent,text=text,bg=bg,fg=color,font=(FONT,max(10,size),"bold" if bold else "normal"),anchor="w",**kw)
 def box(parent,**kw):
     return tk.Frame(parent,bg=PANEL,**kw)
 def button(parent,text,cmd,primary=False,*,style=None):
@@ -129,8 +139,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         for controller in tuple(help_by_path.values()):
             controller.dismiss()
     scale=max(1,root.winfo_fpixels("1i")/96)
-    width=min(int(1170*scale),root.winfo_screenwidth()-54)
-    height=min(int(780*scale),root.winfo_screenheight()-90)
+    from .dialog_position import monitor_work_area
+    width,height=_main_window_size(monitor_work_area(root),scale)
     root.geometry(f"{width}x{height}")
     root.minsize(min(width,int(1030*scale)),min(height,int(650*scale)))
     from . import dashboard, cards_ui, windows_ui, opening_usage_ui

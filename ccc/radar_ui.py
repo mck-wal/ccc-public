@@ -13,6 +13,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
+from .typography import LABEL_INK, font as typefont
 
 BJ = timezone(timedelta(hours=8))
 KINDS = {"automatic":"临时重置", "banked":"重置卡", "signal":"待核线索",
@@ -242,7 +243,7 @@ class RadarPanel(ttk.Frame):
         for i,(key,title) in enumerate((("forecast","下一次临时重置"),("latest","最近一次重置"),("odds","重置预测 · 第三方"))):
             box=tk.Frame(summary,bg="#20272e",padx=13,pady=8,highlightthickness=1,highlightbackground=LINE)
             box.grid(row=0,column=i,sticky="nsew",padx=(0,8) if i==0 else (0,0))
-            tk.Label(box,text=title,bg="#20272e",fg=SOFT,font=(FONT,9),anchor="w").pack(fill="x")
+            tk.Label(box,text=title,bg="#20272e",fg=LABEL_INK,font=typefont("label"),anchor="w").pack(fill="x")
             label=tk.Label(box,bg="#20272e",fg=INK,font=(FONT,15,"bold"),anchor="w",justify="left")
             label.pack(fill="x")
             self._labels[key]=label
@@ -251,7 +252,7 @@ class RadarPanel(ttk.Frame):
         tk.Label(spacing,text="近 90 天平均重置间隔",bg=PANEL,fg=SOFT,font=(FONT,10)).pack(side="left")
         self.spacing_value=tk.Label(spacing,bg=PANEL,fg=self.COLORS["reset"],font=(FONT,12,"bold"))
         self.spacing_value.pack(side="left",padx=(8,10))
-        self.spacing_context=tk.Label(spacing,bg=PANEL,fg=SOFT,font=(FONT,9))
+        self.spacing_context=tk.Label(spacing,bg=PANEL,fg=SOFT,font=typefont("caption"))
         self.spacing_context.pack(side="left")
         toolbar=ttk.Frame(self)
         toolbar.grid(row=1,column=0,sticky="ew",pady=(0,5))
@@ -286,7 +287,7 @@ class RadarPanel(ttk.Frame):
             tk.Label(self.gridview,text="周"+name,fg=SOFT,bg=PANEL,font=(FONT,10)).grid(row=0,column=col,sticky="ew",padx=1,pady=1,ipady=3)
         detail=ttk.Frame(self)
         detail.grid(row=4,column=0,sticky="ew",pady=(8,0))
-        self.day_title=ttk.Label(detail,font=(FONT,10,"bold"))
+        self.day_title=ttk.Label(detail,font=typefont("label"))
         self.day_title.pack(side="left",padx=(0,12))
         self.detail=ttk.Label(detail,foreground=SOFT)
         self.detail.pack(side="left",expand=True,fill="x")
@@ -363,11 +364,11 @@ class RadarPanel(ttk.Frame):
             text=(str(day.day)+("  今天" if today else "")) if active else f"{day.month}/{day.day}"
             if names:
                 text+="\n"+" · ".join(names[:2])+(f" +{len(names)-2}" if len(names)>2 else "")
-            fg=self.COLORS.get(kinds[0],ink) if kinds else (ink if active else "#63737e")
+            fg=self.COLORS.get(kinds[0],ink) if kinds else (ink if active else "#94a2ae")
             bg=("#263d58" if picked else "#243949" if today else "#202a31" if rows else panel
                 ) if active else "#0d1217"
             cell.configure(text=text,fg=fg,bg=bg,activeforeground=ink,activebackground="#2c3b48",
-                           disabledforeground="#63737e", state="normal" if active else "disabled",
+                           disabledforeground="#94a2ae", state="normal" if active else "disabled",
                            highlightbackground=blue if picked or today else bg,
                            command=lambda d=day:self._pick(d),takefocus=active)
         self._day_line()

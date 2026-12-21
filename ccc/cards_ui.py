@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
+from .typography import font as typefont, PRIMARY_INK, SECONDARY_INK, LABEL_INK, TIME_INK
 from .usage_charts import (
     daily_usage,
     daily_model_usage,
@@ -36,8 +37,8 @@ from .account_stats import account_label, select_usage, stats_ranking
 
 BG = "#0e1114"
 CARD = "#181c20"
-FG = "#edf1f4"
-MUTED = "#9ba6ae"
+FG = PRIMARY_INK
+MUTED = SECONDARY_INK
 BLUE = "#79a9d2"
 GREEN = "#79b69a"
 ORANGE = "#d5a16f"
@@ -476,7 +477,6 @@ class _CardsPage:
         self._machine_ranking_page = 0
         self._machine_ranking_key = None
         self._machine_ranking_cache = None
-        self._wheel_remainder = 0
         self.sessions = []
         self.parents = {}
         self._data_revision = 0
@@ -506,6 +506,7 @@ class _CardsPage:
         self._daily_wheel_remainder = 0
         self._daily_hover_day = None
         self._daily_hover_refresh_after = None
+        self._daily_tooltip_view = None
         self.model_hitboxes = []
         self.range_hitboxes = []
         self.daily_color_map = {}
@@ -575,8 +576,8 @@ class _CardsPage:
     def _build_heading(self):
         row = tk.Frame(self.content, bg=BG)
         row.pack(fill="x", padx=16, pady=(8, 5))
-        tk.Label(row, text="用量范围", bg=BG, fg=MUTED,
-                 font=(FONT, 8), anchor="w").pack(side="left")
+        tk.Label(row, text="用量范围", bg=BG, fg=FG,
+                 font=typefont("section"), anchor="w").pack(side="left")
         self._help_button(row, "用量范围",
             "只要本机记下了可核对的用量，失败或中断也计入。缓存属于输入，推理属于输出，不重复相加。"
             "Token 数不等于订阅额度扣减；额度卡片始终显示当前登录账号。", BG).pack(side="left", padx=(3, 0))
@@ -586,15 +587,15 @@ class _CardsPage:
         row.pack(fill="x", padx=16, pady=(0, 8))
         heading = tk.Frame(row, bg=BG)
         heading.pack(fill="x", pady=(0, 4))
-        tk.Label(heading, text="全账户额度", bg=BG, fg=MUTED,
-                 font=(FONT, 8, "bold")).pack(side="left")
+        tk.Label(heading, text="当前账号额度", bg=BG, fg=FG,
+                 font=typefont("section")).pack(side="left")
         self.quota_history_label = tk.Label(heading, text="暂无历史采样", bg=BG,
-                                            fg=MUTED, font=(FONT, 7))
+                                            fg=MUTED, font=typefont("caption"))
         self.quota_history_label.pack(side="left", padx=(8, 0))
         if callable(self.open_quota):
             tk.Button(heading, text="额度历史 ↗", command=lambda: self._navigate(self.open_quota),
                       bg=BG, fg=BLUE, activebackground=CARD, activeforeground=FG,
-                      relief="flat", font=(FONT, 8), cursor="hand2").pack(side="right")
+                      relief="flat", font=typefont("caption"), cursor="hand2").pack(side="right")
         tiles = tk.Frame(row, bg=BG)
         tiles.pack(fill="x")
         tiles.grid_columnconfigure(0, weight=1, uniform="quota")
@@ -609,16 +610,16 @@ class _CardsPage:
             tile.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 6, 0))
             heading = tk.Frame(tile, bg=CARD)
             heading.pack(fill="x")
-            tk.Label(heading, text=title, bg=CARD, fg=MUTED,
-                     font=(FONT, 8), anchor="w").pack(side="left")
-            value = tk.Label(tile, text="待核实", bg=CARD, fg=FG,
+            tk.Label(heading, text=f"{title} · 剩余", bg=CARD, fg=LABEL_INK,
+                     font=typefont("label"), anchor="w").pack(side="left")
+            value = tk.Label(heading, text="待核实", bg=CARD, fg=FG,
                              font=(FONT, 12, "bold"), anchor="e")
             value.pack(side="right", anchor="e")
-            progress = tk.Canvas(tile, bg=TRACK, height=4, highlightthickness=0, bd=0)
+            progress = tk.Canvas(tile, bg=TRACK, height=5, highlightthickness=0, bd=0)
             progress.pack(fill="x")
-            progress.bind("<Configure>", lambda _event, item=key: self._draw_quota_progress(item))
-            note = tk.Label(tile, text="当前剩余", bg=CARD, fg=MUTED,
-                            font=(FONT, 7), anchor="w")
+            self._redraw_on_resize(progress, lambda item=key: self._draw_quota_progress(item))
+            note = tk.Label(tile, text="当前剩余", bg=CARD, fg=TIME_INK,
+                            font=typefont("caption"), anchor="w")
             note.pack(fill="x", pady=(2, 0))
             self.quota_widgets[key] = {
                 "reset_key": reset_key,
@@ -648,15 +649,15 @@ class _CardsPage:
             tiles.append(tile)
             heading = tk.Frame(tile, bg=CARD)
             heading.pack(fill="x")
-            tk.Label(heading, text=label, bg=CARD, fg=MUTED,
-                     font=(FONT, 8), anchor="w").pack(side="left")
+            tk.Label(heading, text=label, bg=CARD, fg=LABEL_INK,
+                     font=typefont("label"), anchor="w").pack(side="left")
             if key == "price":
                 self.price_help_button = self._help_button(heading,"费用是估算",
                     "按公开 API 单价折算，不是订阅账单。点「明细」查看计价口径与模型拆分。",CARD)
                 self.price_help_button.pack(side="left", padx=(3, 0))
                 self.price_details_button=tk.Button(heading,text="明细 ›",bg=CARD,fg=BLUE,bd=0,padx=5,pady=1,
                     activebackground=BORDER,activeforeground=FG,relief="flat",cursor="hand2",
-                    font=(FONT,8,"bold"),takefocus=True,command=self._show_prices)
+                    font=typefont("label"),takefocus=True,command=self._show_prices)
                 self.price_details_button.pack(side="right")
                 value = tk.Label(tile, textvariable=self.price_value, bg=CARD, fg=FG,
                                  font=(FONT, 12, "bold"), anchor="w", justify="left")
@@ -675,10 +676,10 @@ class _CardsPage:
                     ).pack(fill="x", pady=(4, 0))
                 else:
                     tk.Label(tile, text="使用上方导出", bg=CARD, fg=MUTED,
-                             font=(FONT, 8), anchor="w").pack(fill="x", pady=(4, 0))
+                             font=typefont("caption"), anchor="w").pack(fill="x", pady=(4, 0))
                 continue
             value = tk.Label(tile, text="—", bg=CARD, fg=FG,
-                             font=(FONT, 17, "bold"), anchor="w")
+                             font=typefont("value"), anchor="w")
             value.pack(fill="x", pady=(2, 0))
             self.summary_values[key] = value
             if key == "total":
@@ -710,7 +711,7 @@ class _CardsPage:
 
     def _make_combo(self, parent, label, variable, values, width):
         tk.Label(parent, text=label, bg=BG, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(0, 5))
+                 font=typefont("caption")).pack(side="left", padx=(0, 5))
         combo = ttk.Combobox(parent, textvariable=variable, values=values,
                              state="readonly", width=width)
         combo.pack(side="left", padx=(0, 12))
@@ -721,27 +722,27 @@ class _CardsPage:
         first = tk.Frame(self.content, bg=BG)
         first.pack(fill="x", padx=16, pady=(0, 6))
         tk.Label(first, text="日期", bg=BG, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(0, 7))
+                 font=typefont("caption")).pack(side="left", padx=(0, 7))
         self.range_canvas = tk.Canvas(first, bg=BG, width=318, height=34,
                                       highlightthickness=0, bd=0, cursor="hand2")
         self.range_canvas.pack(side="left", padx=(0, 12))
-        self.range_canvas.bind("<Configure>", lambda _event: self._draw_range_control())
+        self._redraw_on_resize(self.range_canvas, self._draw_range_control)
         self.range_canvas.bind("<Button-1>", self._range_clicked)
 
         date_box = tk.Frame(first, bg=BG)
         date_box.pack(side="left", fill="x", expand=True)
         tk.Label(date_box, text="起", bg=BG, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(0, 4))
+                 font=typefont("caption")).pack(side="left", padx=(0, 4))
         self.range_from_entry = tk.Entry(
             date_box, textvariable=self.range_from_var, bg=CARD, fg=FG,
-            insertbackground=FG, relief="flat", width=10, font=(FONT, 9),
+            insertbackground=FG, relief="flat", width=10, font=typefont("caption"),
         )
         self.range_from_entry.pack(side="left", ipady=4, padx=(0, 7))
         tk.Label(date_box, text="至", bg=BG, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(0, 4))
+                 font=typefont("caption")).pack(side="left", padx=(0, 4))
         self.range_to_entry = tk.Entry(
             date_box, textvariable=self.range_to_var, bg=CARD, fg=FG,
-            insertbackground=FG, relief="flat", width=10, font=(FONT, 9),
+            insertbackground=FG, relief="flat", width=10, font=typefont("caption"),
         )
         self.range_to_entry.pack(side="left", ipady=4, padx=(0, 7))
         for entry in (self.range_from_entry, self.range_to_entry):
@@ -751,10 +752,10 @@ class _CardsPage:
         tk.Button(
             date_box, text="应用", command=self._apply_custom_range,
             bg=CARD, fg=BLUE, activebackground=BORDER, activeforeground=FG,
-            relief="flat", font=(FONT, 9), padx=9, pady=3, cursor="hand2",
+            relief="flat", font=typefont("caption"), padx=9, pady=3, cursor="hand2",
         ).pack(side="left", padx=(0, 7))
         tk.Label(date_box, textvariable=self.range_error_var, bg=BG, fg=ORANGE,
-                 font=(FONT, 8), anchor="w").pack(side="left")
+                 font=typefont("caption"), anchor="w").pack(side="left")
 
         self._trace_write(self.range_var, self._range_changed)
 
@@ -766,7 +767,7 @@ class _CardsPage:
         self.account_selector_row = selector
         self._account_filter_wrapped = None
         tk.Label(selector, text="统计账号", bg=BG, fg=MUTED,
-                 font=(FONT, 9, "bold")).pack(side="left", padx=(0, 8))
+                 font=typefont("label")).pack(side="left", padx=(0, 8))
         self.account_var = tk.StringVar(master=self.page, value="本机全部")
         self.account_box = ttk.Combobox(
             selector, textvariable=self.account_var,
@@ -781,20 +782,20 @@ class _CardsPage:
         self.machine_ranking_button = tk.Button(
             actions, text="本机总榜", command=self._toggle_machine_ranking,
             bg=CARD, fg=BLUE, activebackground=BORDER, activeforeground=FG,
-            relief="flat", font=(FONT, 9), padx=10, pady=4, cursor="hand2",
+            relief="flat", font=typefont("caption"), padx=10, pady=4, cursor="hand2",
         )
         self.machine_ranking_button.pack(side="left")
         self.current_csv_button = tk.Button(
             actions, text="导出当前筛选", command=self._export_selected_csv,
             bg=CARD, fg=BLUE, activebackground=BORDER, activeforeground=FG,
-            relief="flat", font=(FONT, 9), padx=10, pady=4, cursor="hand2",
+            relief="flat", font=typefont("caption"), padx=10, pady=4, cursor="hand2",
             state="disabled",
         )
         self.current_csv_button.pack(side="left", padx=(8, 0))
         self.account_status_var = tk.StringVar(master=self.page, value="")
         self.account_status_label = tk.Label(
             actions, textvariable=self.account_status_var, bg=BG, fg=MUTED,
-            font=(FONT, 8), anchor="w", justify="left", wraplength=350,
+            font=typefont("caption"), anchor="w", justify="left", wraplength=350,
         )
         self.account_status_label.pack(side="left", padx=(10, 0))
         row.bind("<Configure>", self._account_filter_layout, add="+")
@@ -959,20 +960,20 @@ class _CardsPage:
         row.pack(fill="x", padx=12, pady=(0, 4))
         accent = GREEN if current else BLUE
         rank_label = tk.Label(row, text=rank, bg=bg, fg=accent, width=4,
-                              font=(FONT, 9, "bold"), anchor="n")
+                              font=typefont("label"), anchor="n")
         rank_label.grid(row=0, column=0, rowspan=2, sticky="ns", pady=6)
         title_label = tk.Label(row, text=title, bg=bg, fg=FG, justify="left",
-                               font=(FONT, 9, "bold"), anchor="w")
+                               font=typefont("label"), anchor="w")
         title_label.grid(row=0, column=1, sticky="ew", pady=(6, 0))
         sub_label = tk.Label(row, text=subtitle, bg=bg, fg=MUTED, justify="left",
-                             font=(FONT, 8), anchor="w")
+                             font=typefont("caption"), anchor="w")
         sub_label.grid(row=1, column=1, sticky="ew", pady=(0, 6))
         metric = tk.Label(row, text=f"{_format_count(amount)} Token",
-                          bg=bg, fg=FG, font=(FONT, 9, "bold"), anchor="e")
+                          bg=bg, fg=FG, font=typefont("label"), anchor="e")
         metric.grid(row=0, column=2, sticky="e", padx=8, pady=(6, 0))
         _bind_exact_tokens(metric, self.page, lambda: [(title, amount)])
         tk.Label(row, text=f"{share:.1%} 本机份额", bg=bg, fg=MUTED,
-                 font=(FONT, 8), anchor="e").grid(row=1, column=2, sticky="e", padx=8, pady=(0, 6))
+                 font=typefont("caption"), anchor="e").grid(row=1, column=2, sticky="e", padx=8, pady=(0, 6))
         row.grid_columnconfigure(1, weight=1)
 
         def wrap(event):
@@ -1010,16 +1011,16 @@ class _CardsPage:
                  font=(FONT, 11, "bold"), anchor="w").pack(fill="x", padx=12, pady=(8, 2))
         group = "合并子代理" if merge else "子代理独立"
         line = f"{len(sessions):,} 个会话  ·  {_format_count(overall)} Token  ·  {group}"
-        total_label = tk.Label(panel, text=line, bg=CARD, fg=BLUE, font=(FONT, 9), anchor="w")
+        total_label = tk.Label(panel, text=line, bg=CARD, fg=BLUE, font=typefont("caption"), anchor="w")
         total_label.pack(fill="x", padx=12)
         _bind_exact_tokens(total_label, self.page, lambda: [("本机 Token 总量", overall)])
         tk.Label(panel, text="统计不受筛选影响，包含全部账号及未归属记录。双击 Token 可查看精确数。",
-                 bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w",
+                 bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w",
                  wraplength=360, justify="left").pack(fill="x", padx=12, pady=(1, 8))
 
         if not sessions:
             tk.Label(panel, text="暂无本机会话计量记录",
-                     bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x", padx=12, pady=(0, 8))
+                     bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w").pack(fill="x", padx=12, pady=(0, 8))
             return
 
         pages = max(1, (len(sessions) + RANK_PAGE_SIZE - 1) // RANK_PAGE_SIZE)
@@ -1027,7 +1028,7 @@ class _CardsPage:
         start = self._machine_ranking_page * RANK_PAGE_SIZE
         end = min(len(sessions), start + RANK_PAGE_SIZE)
         tk.Label(panel, text=f"会话排名  ·  {start + 1:,}–{end:,} / {len(sessions):,}",
-                 bg=CARD, fg=FG, font=(FONT, 9, "bold"), anchor="w").pack(fill="x", padx=12, pady=(0, 3))
+                 bg=CARD, fg=FG, font=typefont("label"), anchor="w").pack(fill="x", padx=12, pady=(0, 3))
         for index, session in enumerate(sessions[start:end], start + 1):
             short = f"…{session['short_id']}"
             identity = "" if session["title"].endswith(short) else f"{short}  ·  "
@@ -1046,13 +1047,13 @@ class _CardsPage:
                 tk.Button(nav, text=label, command=lambda change=step: self._page_machine_ranking(change),
                           state="normal" if enabled else "disabled", bg=TRACK, fg=FG,
                           activebackground=BORDER, activeforeground=FG, relief="flat",
-                          padx=9, font=(FONT, 8)).pack(side="left", padx=(0, 5))
+                          padx=9, font=typefont("caption")).pack(side="left", padx=(0, 5))
 
         tk.Label(panel, text="已归属账号排名", bg=CARD, fg=FG,
-                 font=(FONT, 9, "bold"), anchor="w").pack(fill="x", padx=12, pady=(7, 3))
+                 font=typefont("section"), anchor="w").pack(fill="x", padx=12, pady=(7, 3))
         if not current_rank:
             info = "当前账号没有本机用量记录" if self.current_account else "当前账号无法确认，不将未归属记录算作当前账号"
-            tk.Label(panel, text=info, bg=CARD, fg=MUTED, font=(FONT, 8),
+            tk.Label(panel, text=info, bg=CARD, fg=MUTED, font=typefont("caption"),
                      anchor="w").pack(fill="x", padx=12, pady=(0, 4))
         for index, account in enumerate(accounts, 1):
             self._rank_line(panel, index, account["account_label"], f"{account['turns']:,} 轮",
@@ -1067,16 +1068,15 @@ class _CardsPage:
         second.pack(fill="x", padx=16, pady=(0, 8))
         self.filter_second = second
         self._filter_wrapped = None
-        primary = tk.Frame(second, bg=BG)
-        primary.pack(side="left", fill="x", expand=True)
+        primary = self.filter_primary = tk.Frame(second, bg=BG)
         self.filter_aux = tk.Frame(second, bg=BG)
         self.model_box = self._make_combo(primary, "模型", self.model_var, ("全部模型",), 17)
         self.source_box = self._make_combo(primary, "来源", self.source_var, SOURCES, 9)
         tk.Label(primary, text="搜索", bg=BG, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(0, 5))
+                 font=typefont("caption")).pack(side="left", padx=(0, 5))
         self.search_entry = tk.Entry(
             primary, textvariable=self.search_var, bg=CARD, fg=FG,
-            insertbackground=FG, relief="flat", font=(FONT, 9),
+            insertbackground=FG, relief="flat", font=typefont("caption"),
         )
         self.search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 9))
         self.search_entry.configure(highlightthickness=1, highlightbackground=BORDER,
@@ -1085,10 +1085,10 @@ class _CardsPage:
         self._make_combo(self.filter_aux, "子代理", self.agent_var, AGENT_MODES, 11)
         tk.Button(self.filter_aux, text="清除条件", command=self._clear_filters,
                   bg=CARD, fg=BLUE, activebackground=BORDER, activeforeground=FG,
-                  relief="flat", font=(FONT, 8), padx=8, pady=3,
+                  relief="flat", font=typefont("caption"), padx=8, pady=3,
                   cursor="hand2").pack(side="right")
         tk.Label(self.filter_aux, textvariable=self.selection_var, bg=BG, fg=GREEN,
-                 font=(FONT, 8), anchor="e").pack(side="right", padx=(0, 9))
+                 font=typefont("caption"), anchor="e").pack(side="right", padx=(0, 9))
         second.bind("<Configure>", self._secondary_filter_layout, add="+")
         self._secondary_filter_layout()
 
@@ -1098,15 +1098,30 @@ class _CardsPage:
 
     def _secondary_filter_layout(self, event=None):
         width = event.width if event is not None else self.filter_second.winfo_width()
-        wrapped = _filter_wrap_required(width)
+        requested = self.filter_primary.winfo_reqwidth() + self.filter_aux.winfo_reqwidth()
+        wrapped = _filter_wrap_required(width) or width < requested
         if wrapped == self._filter_wrapped:
             return
+        self.filter_primary.pack_forget()
         self.filter_aux.pack_forget()
         if wrapped:
+            self.filter_primary.pack(side="top", fill="x")
             self.filter_aux.pack(side="top", fill="x", pady=(5, 0))
         else:
+            self.filter_primary.pack(side="left", fill="x", expand=True)
             self.filter_aux.pack(side="right", fill="x")
         self._filter_wrapped = wrapped
+
+    @staticmethod
+    def _redraw_on_resize(widget, callback, *, width_only=False):
+        previous = None
+        def changed(event):
+            nonlocal previous
+            size = (event.width,) if width_only else (event.width, event.height)
+            if size != previous:
+                previous = size
+                callback()
+        widget.bind("<Configure>", changed)
 
     def _build_charts(self):
         charts = tk.Frame(self.content, bg=BG)
@@ -1116,15 +1131,15 @@ class _CardsPage:
         daily_heading = tk.Frame(daily_card, bg=CARD)
         daily_heading.pack(fill="x", padx=10, pady=(8, 0))
         tk.Label(daily_heading, text="每日 Token 用量", bg=CARD, fg=FG,
-                 font=(FONT, 9, "bold"), anchor="w").pack(side="left")
+                 font=typefont("section"), anchor="w").pack(side="left")
         self._help_button(daily_heading,"每日 Token 用量",
             "柱高是本机记录的总用量，含失败和中断轮次中已记录的 Token。悬停看明细，点击日期筛选，再点一次取消。", CARD).pack(side="left", padx=(4, 0))
-        tk.Label(daily_card, textvariable=self.daily_coverage_var, bg=CARD, fg=MUTED,
-                 font=(FONT, 8), anchor="w").pack(fill="x", padx=10, pady=(3, 0))
+        tk.Label(daily_card, textvariable=self.daily_coverage_var, bg=CARD, fg=TIME_INK,
+                 font=typefont("caption"), anchor="w").pack(fill="x", padx=10, pady=(3, 0))
         self.daily_legend = tk.Canvas(daily_card, bg=CARD, width=1, height=20,
                                       highlightthickness=0, bd=0)
         self.daily_legend.pack(fill="x", padx=10, pady=(5, 4))
-        self.daily_legend.bind("<Configure>", self._render_daily_legend)
+        self._redraw_on_resize(self.daily_legend, self._render_daily_legend, width_only=True)
         daily_plot = tk.Frame(daily_card, bg=CARD)
         daily_plot.pack(fill="x", padx=7)
         self.daily_axis = tk.Canvas(daily_plot, bg=CARD, width=1, height=270,
@@ -1142,7 +1157,7 @@ class _CardsPage:
                                              command=self._daily_xview)
         self.daily_canvas.configure(xscrollcommand=self._daily_scrolled)
         self.daily_scrollbar.pack(side="left", fill="x", expand=True)
-        self.daily_canvas.bind("<Configure>", self._daily_configured)
+        self._redraw_on_resize(self.daily_canvas, self._daily_configured)
         self.daily_canvas.bind("<Shift-MouseWheel>", self._daily_shift_wheel)
         self.daily_canvas.bind("<Shift-Button-4>", self._daily_shift_wheel)
         self.daily_canvas.bind("<Shift-Button-5>", self._daily_shift_wheel)
@@ -1157,16 +1172,14 @@ class _CardsPage:
         composition_heading = tk.Frame(composition, bg=CARD)
         composition_heading.pack(fill="x", padx=10, pady=(7, 1))
         tk.Label(composition_heading, text="Token 类型构成", bg=CARD, fg=FG,
-                 font=(FONT, 9, "bold"), anchor="w").pack(side="left")
+                 font=typefont("section"), anchor="w").pack(side="left")
         tk.Label(composition_heading, text="当前筛选范围", bg=CARD, fg=MUTED,
-                 font=(FONT, 7), anchor="e").pack(side="right")
+                 font=typefont("caption"), anchor="e").pack(side="right")
         self.composition_canvas = tk.Canvas(composition, bg=CARD, height=18,
                                             highlightthickness=0, bd=0)
         self.composition_canvas.pack(fill="x", padx=10, pady=(3, 4))
-        self.composition_canvas.bind(
-            "<Configure>",
-            lambda _event: self._draw_composition(self.composition_usage or totals([])),
-        )
+        self._redraw_on_resize(self.composition_canvas,
+                               lambda: self._draw_composition(self.composition_usage or totals([])))
         self._build_composition_amounts(composition)
 
         model_card = tk.Frame(charts, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -1174,15 +1187,15 @@ class _CardsPage:
         model_heading = tk.Frame(model_card, bg=CARD)
         model_heading.pack(fill="x", padx=10, pady=(8, 0))
         tk.Label(model_heading, text="模型消耗排名", bg=CARD, fg=FG,
-                 font=(FONT, 9, "bold"), anchor="w").pack(side="left")
+                 font=typefont("section"), anchor="w").pack(side="left")
         tk.Label(model_heading, text="点击模型筛选 · 右键查看精确量", bg=CARD, fg=MUTED,
-                 font=(FONT, 8), anchor="e").pack(side="right")
+                 font=typefont("caption"), anchor="e").pack(side="right")
         self.model_canvas = tk.Canvas(model_card, bg=CARD, width=1, height=188,
                                      highlightthickness=0, bd=0, cursor="hand2")
         self.model_canvas.pack(fill="x", padx=8, pady=(3, 8))
         self.model_footer = tk.Label(model_card, bg=CARD, fg=MUTED,
-                                     font=(FONT, 8), anchor="w")
-        self.model_canvas.bind("<Configure>", lambda _event: self._draw_models())
+                                     font=typefont("caption"), anchor="w")
+        self._redraw_on_resize(self.model_canvas, self._draw_models, width_only=True)
         self.model_canvas.bind("<Button-1>", self._model_clicked)
         self.model_canvas.bind("<Button-3>", self._model_exact_clicked)
 
@@ -1201,10 +1214,10 @@ class _CardsPage:
             tile = tk.Frame(amount_row, bg=tile_bg, padx=inset, pady=6,
                             highlightbackground=BORDER, highlightthickness=1)
             tile.grid_columnconfigure(1, weight=1)
-            dot = tk.Label(tile, text="●", bg=tile_bg, fg=color, font=(FONT, 7), padx=0)
+            dot = tk.Label(tile, text="●", bg=tile_bg, fg=color, font=typefont("caption"), padx=0)
             dot.grid(row=0, column=0, sticky="w", padx=(0, dot_gap))
-            title = tk.Label(tile, text=label, bg=tile_bg, fg=MUTED,
-                             font=(FONT, 8), padx=0, anchor="w")
+            title = tk.Label(tile, text=label, bg=tile_bg, fg=LABEL_INK,
+                             font=typefont("label"), padx=0, anchor="w")
             title.grid(row=0, column=1, sticky="w")
             value = tk.Label(tile, text="0", bg=tile_bg, fg=FG,
                              font=(FONT, 14, "bold"), padx=0, anchor="w")
@@ -1247,13 +1260,13 @@ class _CardsPage:
         heading = tk.Frame(self.content, bg=BG)
         heading.pack(fill="x", padx=16, pady=(0, 6))
         tk.Label(heading, text="会话明细", bg=BG, fg=FG,
-                 font=(FONT, 10, "bold"), anchor="w").pack(side="left")
+                 font=typefont("section"), anchor="w").pack(side="left")
         tk.Label(heading, textvariable=self.list_meta_var, bg=BG, fg=MUTED,
-                 font=(FONT, 8), anchor="e").pack(side="right")
+                 font=typefont("caption"), anchor="e").pack(side="right")
         self.cards_frame = tk.Frame(self.content, bg=BG)
         self.cards_frame.pack(fill="x", padx=16)
         self.status = tk.Label(self.content, textvariable=self.status_var,
-                               bg=BG, fg=MUTED, font=(FONT, 8), anchor="w")
+                               bg=BG, fg=MUTED, font=typefont("caption"), anchor="w")
         self.status.pack(fill="x", padx=17, pady=(7, 12))
 
     def _update_scrollregion(self, _event=None):
@@ -1299,7 +1312,7 @@ class _CardsPage:
             self.cards_frame, text=f"加载更多会话（剩余 {remaining:,}）",
             command=self._load_more, bg=CARD, fg=BLUE,
             activebackground=BORDER, activeforeground=FG,
-            relief="flat", font=(FONT, 9), pady=8,
+            relief="flat", font=typefont("caption"), pady=8,
             cursor="hand2",
         )
         self.load_more_button.pack(fill="x", pady=(0, 8))
@@ -1332,22 +1345,10 @@ class _CardsPage:
         combo = event.widget
         if combo.instate(("pressed",)):
             return None
-        steps = self._wheel_units(event)
-        if steps:
-            self.form_view.scroll_units(steps)
-            self._schedule_daily_hover_refresh()
+        self.form_view.scroll_wheel(event)
+        self._schedule_daily_hover_refresh()
         # Even a fractional wheel event must not run TCombobox::Scroll.
         return "break"
-
-    def _wheel_units(self, event):
-        button = getattr(event, "num", None)
-        if button in (4, 5):
-            return -3 if button == 4 else 3
-        delta = int(getattr(event, "delta", 0) or 0)
-        full = delta + self._wheel_remainder
-        notches = int(full / 120)
-        self._wheel_remainder = full - notches * 120
-        return -notches * 3
 
     def _mousewheel(self, event):
         if not self.page.winfo_exists():
@@ -1363,10 +1364,8 @@ class _CardsPage:
             widget=getattr(widget,"master",None)
         if ".popdown." in str(event.widget):
             return None
-        steps = self._wheel_units(event)
-        if steps:
-            self.form_view.scroll_units(steps)
-            self._schedule_daily_hover_refresh()
+        self.form_view.scroll_wheel(event)
+        self._schedule_daily_hover_refresh()
         return "break"
 
     def _mousewheel_linux(self, event):
@@ -1387,11 +1386,12 @@ class _CardsPage:
             return
         width = max(1, canvas.winfo_width())
         canvas.delete("all")
-        canvas.create_rectangle(0, 0, width, 4, fill=TRACK, outline="")
+        height = max(1, canvas.winfo_height())
+        canvas.create_rectangle(0, 0, width, height, fill=TRACK, outline="")
         remaining = item["remaining"]
         if remaining is not None:
             color = GREEN if remaining >= 30 else ORANGE
-            canvas.create_rectangle(0, 0, width * remaining / 100, 4, fill=color, outline="")
+            canvas.create_rectangle(0, 0, width * remaining / 100, height, fill=color, outline="")
 
     def _update_quota(self):
         history_count = len(self.history_rows)
@@ -1406,13 +1406,11 @@ class _CardsPage:
             item["remaining"] = remaining
             if remaining is None:
                 item["value"].configure(text="待核实", fg=MUTED)
-                current_note = "当前剩余未知"
             else:
                 item["value"].configure(text=f"{remaining:g}%", fg=FG)
-                current_note = f"当前剩余 {remaining:g}%"
             reset_at = self.quota.get(item["reset_key"]) if isinstance(self.quota, dict) else None
-            reset_note = f" · 重置 {_stamp(reset_at)}" if reset_at else ""
-            item["note"].configure(text=f"{current_note}{reset_note}")
+            reset_note = f"预计重置  {_stamp(reset_at)}" if reset_at else "重置时间待确认"
+            item["note"].configure(text=reset_note)
             self._draw_quota_progress(key)
 
     def _search_changed(self, *_args):
@@ -1454,7 +1452,7 @@ class _CardsPage:
                               fill="#34414b", outline="")
             canvas.create_text(x + width / 2, height / 2, text=label,
                                fill=FG if selected else MUTED,
-                               font=(FONT, 8, "bold" if selected else "normal"))
+                               font=typefont("label" if selected else "caption"))
             self.range_hitboxes.append((x, x + width, value))
             x += width
 
@@ -1734,13 +1732,13 @@ class _CardsPage:
         width = canvas.winfo_width()
         if width <= 1:
             return  # The initial Configure supplies the actual card width.
-        font = tkfont.Font(root=canvas, font=(FONT, 8))
+        font = tkfont.Font(root=canvas, font=typefont("caption"))
         line_height = font.metrics("linespace") + 5
         grand_total = sum(self.daily_model_totals.values())
         x, y = 2, 0
         if not grand_total:
             canvas.create_text(x, line_height / 2, text="当前范围暂无模型用量",
-                               fill=MUTED, font=(FONT, 8), anchor="w")
+                               fill=MUTED, font=typefont("caption"), anchor="w")
         else:
             names = sorted(self.daily_model_totals, key=self.daily_model_totals.get, reverse=True)
             shares = {name: f"{self.daily_model_totals[name] / grand_total:.1%}" for name in names}
@@ -1752,7 +1750,7 @@ class _CardsPage:
                 if x > 2 and x + size + 2 > width:
                     x, y = 2, y + line_height
                 canvas.create_text(x, y + line_height / 2, text=text, anchor="w",
-                                   fill=self.daily_color_map[name], font=(FONT, 8))
+                                   fill=self.daily_color_map[name], font=typefont("caption"))
                 x += size + 16
         if int(canvas.cget("height")) != y + line_height:
             canvas.configure(height=y + line_height)
@@ -1824,7 +1822,7 @@ class _CardsPage:
             canvas.configure(scrollregion=(0, 0, width, height))
             canvas.xview_moveto(0)
             canvas.create_text(width / 2, height / 2, text="暂无每日用量记录",
-                               fill=MUTED, font=(FONT, 9))
+                               fill=MUTED, font=typefont("caption"))
             return
 
         maximum = max((row["total"] for row in rows), default=1) or 1
@@ -1838,7 +1836,8 @@ class _CardsPage:
         tick_step = max(1, math.ceil(nice_factor * magnitude))
         axis_maximum = tick_step * 4
 
-        font = tkfont.Font(root=canvas, font=(FONT, 8))
+        font = tkfont.Font(root=canvas, font=typefont("caption"))
+        value_font = tkfont.Font(root=canvas, font=typefont("label"))
         ticks = [_compact_count(tick_step * tick) for tick in range(5)]
         amounts = [_format_count(row["total"]) if row.get("has_records", True) else "—"
                    for row in rows]
@@ -1847,13 +1846,16 @@ class _CardsPage:
         if int(axis.cget("width")) != axis_width:
             axis.configure(width=axis_width)
         left, right_pad = 4, 12
-        gap = font.metrics("linespace") + 2
+        gap = max(font.metrics("linespace"), value_font.metrics("linespace")) + 2
         available_width = max(1, width - left - right_pad)
         # Canvas text bounds include an extra pixel at either edge. Keep a
         # readable gap after that margin, including with scaled Windows fonts.
         label_gutter = max(14, math.ceil(font.metrics("linespace") * .8))
-        slot = max(font.measure(label) for label in (*amounts, *dates)) + label_gutter + 2
-        step = max(slot, available_width / len(rows))
+        slot = max(max(map(font.measure, set(dates))), max(map(value_font.measure, set(amounts)))) + label_gutter + 2
+        # Show whole date/value pairs on a fresh period or “latest” view.
+        # Merely using the minimum slot clips the first visible number midway.
+        visible_slots = max(1, min(len(rows), int(available_width // slot)))
+        step = max(slot, available_width / visible_slots)
         virtual_width = max(width, left + right_pad + step * len(rows))
         right = virtual_width - right_pad
         canvas.configure(scrollregion=(0, 0, virtual_width, height))
@@ -1866,7 +1868,7 @@ class _CardsPage:
             y = bottom - plot_height * fraction
             canvas.create_line(left, y, right, y, fill=TRACK, dash=(2, 3))
             axis.create_text(axis_width - 5, y, text=label,
-                             fill=MUTED, font=(FONT, 8), anchor="e", tags="daily-axis")
+                             fill=MUTED, font=typefont("caption"), anchor="e", tags="daily-axis")
 
         for index, row in enumerate(rows):
             center = left + step * (index + 0.5)
@@ -1896,9 +1898,9 @@ class _CardsPage:
                                         outline=GREEN, width=1)
             self.daily_hitboxes.append((left + step * index, left + step * (index + 1), row))
             canvas.create_text(center, bottom + 3, text=dates[index], anchor="n",
-                               fill=MUTED, font=(FONT, 8), tags="daily-date")
+                               fill=TIME_INK, font=typefont("axis"), tags="daily-date")
             canvas.create_text(center, bottom + gap + 3, text=amounts[index], anchor="n",
-                               fill=FG, font=(FONT, 8), tags="daily-amount")
+                               fill=FG, font=typefont("label"), tags="daily-amount")
         if self._daily_follow_latest:
             canvas.xview_moveto(1)
         elif anchor:
@@ -1975,24 +1977,32 @@ class _CardsPage:
         if not canvas.winfo_exists():
             return
         chart_x = canvas.canvasx(pointer_x)
-        selected = next((
-            row for left, right, row in self.daily_hitboxes
-            if left <= chart_x <= right
-        ), None)
+        boxes = self.daily_hitboxes
+        index = bisect_left(boxes, chart_x, key=lambda item: item[1])
+        selected = boxes[index][2] if index < len(boxes) and boxes[index][0] <= chart_x else None
         if selected is None:
             self._daily_leave()
             return
         day = selected["day"]
+        view_key = (day, canvas.canvasx(0), canvas.winfo_width(), canvas.winfo_height())
+        if day == self._daily_hover_day and view_key == self._daily_tooltip_view:
+            return
+        self._daily_tooltip_view = view_key
         if day != self._daily_hover_day:
-            self._daily_hover_day = day
             self._set_daily_hover(day)
+            self._daily_hover_day = day
         self._draw_daily_tooltip(selected, pointer_x, pointer_y)
 
     def _set_daily_hover(self, day):
         canvas = self.daily_canvas
         try:
-            for tag, original, dimmed in self.daily_model_items.values():
-                canvas.itemconfigure(tag, fill=dimmed if day is not None else original)
+            previous = self._daily_hover_day
+            if not previous or day is None:
+                for tag, original, dimmed in self.daily_model_items.values():
+                    canvas.itemconfigure(tag, fill=dimmed if day is not None else original)
+            elif previous != day:
+                for item_id, _original, dimmed in self.daily_bar_items.get(previous, ()):
+                    canvas.itemconfigure(item_id, fill=dimmed)
             if day is not None:
                 for item_id, original, _dimmed in self.daily_bar_items.get(day, ()):
                     canvas.itemconfigure(item_id, fill=original)
@@ -2012,7 +2022,7 @@ class _CardsPage:
         canvas = self.daily_canvas
         canvas.delete("daily-tooltip")
         details = sorted(selected["models"].items(), key=lambda item: -item[1])
-        font = tkfont.Font(root=canvas, font=(FONT, 8))
+        font = tkfont.Font(root=canvas, font=typefont("caption"))
         total_label = (f"合计 {_format_chart_count(selected['total'])} Token"
                        if selected.get("has_records", True) else "本机没有可核对的用量记录")
         interrupted_label = ""
@@ -2036,16 +2046,32 @@ class _CardsPage:
             font.measure(interrupted_label) + 36,
             longest_label_width + value_width + 58,
         )
-        panel_width = min(470, desired_width, max(1, canvas.winfo_width() - 12))
-        row_height = 17
-        extra = row_height if interrupted_label else 0
-        panel_height = 62 + extra + max(1, len(details)) * row_height
+        panel_width = min(466, desired_width, max(1, canvas.winfo_width() - 12))
+        row_height = max(17, font.metrics("linespace") + 1)
+        # Native Tk wrapping (particularly mixed CJK + grouped numbers) does
+        # not have a fixed line count at 125–200% DPI. Measure its real bbox.
+        def text_height(text, role):
+            item = canvas.create_text(0, 0, text=text, anchor="nw", width=max(1, panel_width - 26),
+                                      font=typefont(role))
+            box = canvas.bbox(item)
+            canvas.delete(item)
+            return max(row_height, box[3] - box[1] + 1)
+        date_height = text_height(date_label, "label")
+        total_height = text_height(total_label, "label")
+        extra = text_height(interrupted_label, "caption") if interrupted_label else 0
+        details_y = 14 + date_height + total_height + extra
+        panel_height = details_y + max(1, len(details)) * row_height + 6
 
         visible_left = canvas.canvasx(0)
         visible_right = canvas.canvasx(canvas.winfo_width())
         visible_top = canvas.canvasy(0)
         labels = canvas.bbox("daily-date")
         visible_bottom = labels[1] if labels else canvas.canvasy(canvas.winfo_height())
+        available_rows = max(1, int((visible_bottom - visible_top - details_y - 18) // row_height))
+        overflow = len(details) - available_rows + 1 if len(details) > available_rows else 0
+        if overflow:
+            details = details[:max(0, available_rows - 1)]
+            panel_height = details_y + available_rows * row_height + 6
         chart_y = canvas.canvasy(pointer_y)
         minimum_x = visible_left + 6
         maximum_x = max(minimum_x, visible_right - panel_width - 6)
@@ -2076,33 +2102,40 @@ class _CardsPage:
             tags=("daily-tooltip",),
         )
         canvas.create_text(
-            x + 12, y + 9, text=date_label, fill=FG,
-            font=(FONT, 8, "bold"), anchor="nw", tags=("daily-tooltip",),
+            x + 12, y + 9, text=date_label, fill=FG, width=max(1, panel_width-26),
+            font=typefont("label"), anchor="nw", tags=("daily-tooltip",),
         )
         canvas.create_text(
-            x + 12, y + 26,
-            text=total_label,
-            fill=FG, font=(FONT, 8, "bold"), anchor="nw",
+            x + 12, y + 8 + date_height,
+            text=total_label, width=max(1, panel_width-26),
+            fill=FG, font=typefont("label"), anchor="nw",
             tags=("daily-tooltip",),
         )
         canvas.create_line(
-            x + 10, y + 48 + extra, x + panel_width - 10, y + 48 + extra,
+            x + 10, y + details_y - 3, x + panel_width - 10, y + details_y - 3,
             fill=BORDER, tags=("daily-tooltip",),
         )
         if interrupted_label:
-            canvas.create_text(x + 12, y + 45, text=interrupted_label, fill=ORANGE,
-                               font=(FONT, 8), anchor="nw", tags=("daily-tooltip",))
-        if not details:
+            canvas.create_text(x + 12, y + 8 + date_height + total_height, text=interrupted_label,
+                               width=max(1, panel_width-26), fill=ORANGE,
+                               font=typefont("caption"), anchor="nw", tags=("daily-tooltip",))
+        if not details and not overflow:
             canvas.create_text(
-                x + 12, y + 53 + extra, text=("当天记录为 0 Token" if selected.get("has_records") else "当天无用量记录"), fill=MUTED,
-                font=(FONT, 8), anchor="nw", tags=("daily-tooltip",),
+                x + 12, y + details_y, text=("当天记录为 0 Token" if selected.get("has_records") else "当天无用量记录"), fill=MUTED,
+                font=typefont("caption"), anchor="nw", tags=("daily-tooltip",),
             )
         else:
-            values = formatted_values
-            value_width = max(font.measure(value) for value in values)
+            # A wide Windows font can crowd a model ID and the same amount
+            # written twice (compact + exact). Keep the exact value first.
+            values = [
+                value if font.measure(name) + font.measure(value) + 58 <= panel_width
+                else f"{tokens:,}"
+                for (name, tokens), value in zip(details, formatted_values)
+            ]
+            value_width = max((font.measure(value) for value in values), default=0)
             label_width = max(24, panel_width - value_width - 58)
             for index, (name, value) in enumerate(details):
-                row_y = y + 54 + extra + index * row_height
+                row_y = y + details_y + index * row_height
                 color = self.daily_color_map.get(name, BLUE)
                 canvas.create_oval(
                     x + 12, row_y + 4, x + 20, row_y + 12,
@@ -2111,13 +2144,17 @@ class _CardsPage:
                 label = _middle_ellipsis(name, font, label_width)
                 canvas.create_text(
                     x + 27, row_y, text=label, fill=FG,
-                    font=(FONT, 8), anchor="nw", tags=("daily-tooltip",),
+                    font=typefont("caption"), anchor="nw", tags=("daily-tooltip",),
                 )
                 canvas.create_text(
                     x + panel_width - 12, row_y,
-                    text=_format_chart_count(value), fill=FG,
-                    font=(FONT, 8), anchor="ne", tags=("daily-tooltip",),
+                    text=values[index], fill=FG,
+                    font=typefont("caption"), anchor="ne", tags=("daily-tooltip",),
                 )
+        if overflow:
+            canvas.create_text(x + 12, y + details_y + len(details) * row_height,
+                               text=f"另 {overflow} 个模型 · 点柱查看", fill=TIME_INK,
+                               font=typefont("caption"), anchor="nw", tags=("daily-tooltip",))
         canvas.tag_raise("daily-tooltip")
 
     def _draw_models(self):
@@ -2128,7 +2165,7 @@ class _CardsPage:
         self.model_hitboxes = []
         width = canvas.winfo_width()
         rows = self.model_data[:7]
-        font = tkfont.Font(root=canvas, font=(FONT, 8))
+        font = tkfont.Font(root=canvas, font=typefont("caption"))
         # Reserve space from actual font metrics, not from the previous canvas
         # height, so DPI changes and a newly filtered ranking fit consistently.
         top = 4
@@ -2146,11 +2183,12 @@ class _CardsPage:
             return
         if not rows:
             canvas.create_text(width / 2, height / 2, text="暂无模型用量记录",
-                               fill=MUTED, font=(FONT, 8))
+                               fill=MUTED, font=typefont("caption"))
             return
 
         counts = [_format_count(row["total"]) for row in rows]
-        bar_right = width - max(font.measure(count) for count in counts) - 16
+        count_font = tkfont.Font(root=canvas, font=typefont("label"))
+        bar_right = width - max(count_font.measure(count) for count in counts) - 16
         labels = _chart_model_labels(
             [row["model"] for row in rows], font, max(0, min(230, bar_right - 48))
         )
@@ -2161,7 +2199,7 @@ class _CardsPage:
             y = top + index * row_height
             model = row["model"]
             canvas.create_text(4, y + row_height / 2, text=labels[model],
-                               fill=FG, font=(FONT, 8), anchor="w", tags=("rank-model",))
+                               fill=FG, font=typefont("caption"), anchor="w", tags=("rank-model",))
             if bar_width:
                 canvas.create_rectangle(bar_left, y + 4, bar_right, y + row_height - 4,
                                         fill=TRACK, outline="")
@@ -2170,7 +2208,7 @@ class _CardsPage:
                 canvas.create_rectangle(bar_left, y + 4, bar_left + filled,
                                         y + row_height - 4, fill=color, outline="")
             canvas.create_text(width - 4, y + row_height / 2,
-                               text=counts[index], fill=MUTED, font=(FONT, 8),
+                               text=counts[index], fill=FG, font=typefont("label"),
                                anchor="e", tags=("rank-count",))
             self.model_hitboxes.append((y, y + row_height, model))
 
@@ -2239,7 +2277,7 @@ class _CardsPage:
                  bg=CARD, fg=FG, font=(FONT, 10, "bold"), anchor="w").pack(
                      side="left", fill="x", expand=True)
         tk.Label(title_row, text=_stamp(session["latest_ts"]), bg=CARD, fg=GREEN,
-                 font=(FONT, 8), anchor="e").pack(side="right")
+                 font=typefont("caption"), anchor="e").pack(side="right")
 
         identity = session.get("thread_id")
         identity_text = f"编号 {identity[-8:]}" if identity else "旧记录 · 未关联会话 ID"
@@ -2248,9 +2286,9 @@ class _CardsPage:
         elif session.get("parent_thread_id"):
             identity_text += f"  ·  子代理，父会话 {session['parent_thread_id'][-8:]}"
         tk.Label(box, text=identity_text, bg=CARD, fg=MUTED,
-                 font=(FONT, 8), anchor="w").pack(fill="x", pady=(3, 0))
+                 font=typefont("caption"), anchor="w").pack(fill="x", pady=(3, 0))
         tk.Label(box, text=f"{session['model_label']}  ·  {session['rounds']:,} 轮  ·  {session['role']}",
-                 bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w").pack(fill="x", pady=(2, 6))
+                 bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w").pack(fill="x", pady=(2, 6))
 
         metrics = tk.Frame(box, bg=CARD)
         metrics.pack(fill="x")
@@ -2267,8 +2305,8 @@ class _CardsPage:
             metrics.grid_columnconfigure(column, weight=1, uniform="card-metric")
             tile = tk.Frame(metrics, bg=CARD)
             tile.grid(row=0, column=column, sticky="nsew", padx=(0, 5))
-            tk.Label(tile, text=label, bg=CARD, fg=MUTED,
-                     font=(FONT, 8), anchor="w").pack(fill="x")
+            tk.Label(tile, text=label, bg=CARD, fg=LABEL_INK,
+                     font=typefont("label"), anchor="w").pack(fill="x")
             metric = tk.Label(tile, text=value, bg=CARD, fg=FG,
                               font=(FONT, 10, "bold"), anchor="w")
             metric.pack(fill="x", pady=(1, 0))
@@ -2276,7 +2314,7 @@ class _CardsPage:
                 _bind_exact_tokens(metric, self.page, lambda: [("累计 Token", session["total"])])
             elif column == 3 and subtotal is not None:
                 tk.Label(tile,text=f"筛选内 {subtotal[0].label}",bg=CARD,fg=MUTED,
-                         font=(FONT,8),anchor="w").pack(fill="x",pady=(1,0))
+                         font=typefont("caption"),anchor="w").pack(fill="x",pady=(1,0))
 
         self._cache_bar(box, session)
         detail = tk.Frame(box, bg=CARD)
@@ -2285,7 +2323,7 @@ class _CardsPage:
             box, text="▾ 轮次详情" if key in self.open_details else "▸ 轮次详情",
             command=lambda: self._toggle_details(session, detail, toggle),
             bg=CARD, fg=BLUE, activebackground=CARD, activeforeground=FG,
-            relief="flat", font=(FONT, 8), anchor="w", cursor="hand2",
+            relief="flat", font=typefont("caption"), anchor="w", cursor="hand2",
         )
         toggle.pack(anchor="w", pady=(4, 0))
         if key in self.open_details:
@@ -2326,9 +2364,9 @@ class _CardsPage:
             cell = tk.Frame(legend, bg=CARD)
             cell.grid(row=0, column=column, sticky="nsew")
             tk.Label(cell, text="● " + name, bg=CARD, fg=color,
-                     font=(FONT, 7), anchor="w").pack(fill="x")
+                     font=typefont("caption"), anchor="w").pack(fill="x")
             amount = tk.Label(cell, text=_format_count(value), bg=CARD, fg=FG,
-                              font=(FONT, 8, "bold"), anchor="w")
+                              font=typefont("label"), anchor="w")
             amount.pack(fill="x")
             _bind_exact_tokens(amount, self.page, lambda label=name, count=value: [(label, count)])
 
@@ -2367,7 +2405,7 @@ class _CardsPage:
                 line,
                 text=f"{source_label}{turn_label}{_stamp(row.get('ts'))}  ·  {row.get('model') or '未知模型'}  ·  {outcome}",
                 bg=BG, fg=ORANGE if row.get("usage_status") in ("failed", "aborted") else MUTED,
-                font=(FONT, 8), anchor="w",
+                font=typefont("caption"), anchor="w",
             ).pack(fill="x")
             input_tokens = _number(row.get("input"))
             cached = min(input_tokens, _number(row.get("cached")))
@@ -2387,7 +2425,7 @@ class _CardsPage:
                 detail, text=f"加载更早轮次（剩余 {remaining:,}）",
                 command=lambda: self._load_more_turns(session, detail),
                 bg=CARD, fg=BLUE, activebackground=BORDER,
-                activeforeground=FG, relief="flat", font=(FONT, 8),
+                activeforeground=FG, relief="flat", font=typefont("caption"),
                 pady=5, cursor="hand2",
             ).pack(fill="x", pady=(2, 0))
 
@@ -2429,7 +2467,7 @@ class _CardsPage:
         self.load_retry = ttk.Button(body, text="重新读取", command=self.refresh)
         self.load_badge = tk.Frame(self.page, bg=CARD, padx=9, pady=4,
                                    highlightbackground=BORDER, highlightthickness=1)
-        self.load_badge_text = tk.Label(self.load_badge, bg=CARD, fg=BLUE, font=(FONT, 9))
+        self.load_badge_text = tk.Label(self.load_badge, bg=CARD, fg=BLUE, font=typefont("caption"))
         self.load_badge_text.pack(side="left")
         self.badge_retry = ttk.Button(self.load_badge, text="重试", command=self.refresh)
         self._show_load_state("initial")

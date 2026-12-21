@@ -5,11 +5,12 @@ from datetime import datetime
 from .clock_ui import format_dt
 from .task_clock import clock_config, start_label
 from . import __version__
+from .typography import FONT, LABEL_INK, PRIMARY_INK, SECONDARY_INK, TIME_INK, font
 
 BG, PANEL, LINE = "#0e1114", "#181c20", "#2a3137"
 RAIL = "#14191d"
-INK, SOFT, BLUE, GREEN, GOLD = "#edf2f4", "#a5b0b6", "#78adff", "#62d5a4", "#efb86b"
-FONT = "Microsoft YaHei UI"
+INK, SOFT, BLUE, GREEN, GOLD = PRIMARY_INK, SECONDARY_INK, "#78adff", "#62d5a4", "#efb86b"
+
 
 
 def theme(root, scale):
@@ -81,10 +82,10 @@ def theme(root, scale):
               bordercolor=[("selected","#496c8e"),("active","#3e586c")],
               lightcolor=[("selected","#496c8e")],darkcolor=[("selected","#496c8e")],
               expand=[("selected",(0,0,0,0))])
-    style.configure("Treeview",font=(FONT,9),rowheight=int(36*scale),borderwidth=0,
+    style.configure("Treeview",font=font("table"),rowheight=int(36*scale),borderwidth=0,
                     background=PANEL,fieldbackground=PANEL,foreground=INK,relief="flat")
-    style.configure("Treeview.Heading",font=(FONT,9,"bold"),background="#141a1e",
-                    foreground=SOFT,padding=(8,8),relief="flat",borderwidth=0)
+    style.configure("Treeview.Heading",font=font("label"),background="#1c2630",
+                    foreground=LABEL_INK,padding=(8,8),relief="flat",borderwidth=0)
     style.map("Treeview.Heading",background=[("active","#252f35")],
               foreground=[("active",INK)])
     style.map("Treeview",background=[("selected","#294b6b")],
@@ -112,16 +113,19 @@ class Navigation:
         self.groups={}
         self.on_change=lambda:None
         self._notified_selection=None
+        self._presented=None
+        self._present_token=None
+        self._button_appearance={}
         rail=tk.Frame(root,bg=RAIL,padx=10,pady=11)
         rail.pack(side="left",fill="y")
         tk.Label(rail,text="CCC",font=(FONT,20,"bold"),fg=BLUE,bg=RAIL).pack(anchor="w",padx=9)
-        tk.Label(rail,text=__version__,font=(FONT,9),fg=SOFT,bg=RAIL).pack(anchor="w",padx=9,pady=(0,16))
+        tk.Label(rail,text=__version__,font=font("caption"),fg=SOFT,bg=RAIL).pack(anchor="w",padx=9,pady=(0,16))
         self.rail=rail
         body=tk.Frame(root,bg=BG,padx=20,pady=16)
         body.pack(fill="both",expand=True)
         top=tk.Frame(body,bg=BG)
         top.pack(fill="x",pady=(0,16))
-        self.heading=tk.Label(top,bg=BG,fg=INK,font=(FONT,16,"bold"))
+        self.heading=tk.Label(top,bg=BG,fg=INK,font=font("title"))
         refresh=ttk.Button(top,text="刷新额度",style="Quiet.TButton",command=lambda:wake(True))
         self.health=tk.Label(top,bg=BG,fg=SOFT,font=(FONT,10),anchor="w",justify="left")
         top.columnconfigure(1,weight=1)
@@ -152,14 +156,15 @@ class Navigation:
             widget.bind("<Configure>",schedule_header,add="+")
         self.host=tk.Frame(body,bg=BG)
         self.host.pack(fill="both",expand=True)
+        self.host.bind("<Destroy>",self._stop_present,add="+")
 
     def page(self,title,group=False):
         f=ttk.Notebook(self.host) if group else tk.Frame(self.host,bg=BG)
         from .ui_style import SHORT,icon
         sections={"概览":"总览","任务中心":"管理","更多工具":"工具与设置"}
         if title in sections:
-            tk.Label(self.rail,text=sections[title],bg=RAIL,fg="#788c9c",anchor="w",
-                     font=(FONT,8)).pack(fill="x",padx=8,pady=(7,2))
+            tk.Label(self.rail,text=sections[title],bg=RAIL,fg=LABEL_INK,anchor="w",
+                     font=font("label")).pack(fill="x",padx=8,pady=(7,2))
         row=tk.Frame(self.rail,bg=RAIL)
         row.pack(fill="x",pady=2)
         marker=tk.Frame(row,bg=RAIL,width=3)
@@ -205,6 +210,10 @@ class Navigation:
                 bg,fg=self.HOVER_BG,INK
             else:
                 bg,fg=RAIL,SOFT
+            appearance=(bg,fg,page is self.active)
+            if self._button_appearance.get(page)==appearance:
+                continue
+            self._button_appearance[page]=appearance
             button.configure(bg=bg,fg=fg,image=self.icons[page][fg],activebackground=bg,
                              activeforeground=fg,highlightbackground=bg)
             self.indicators[page].configure(bg=BLUE if page is self.active else RAIL)
@@ -214,24 +223,44 @@ class Navigation:
             return self.active.select() if isinstance(self.active,ttk.Notebook) else str(self.active)
         selected=self.groups.get(page,page)
         if self.active is not selected:
-            previous=self.active
-            if previous:
-                previous.pack_forget()
             self.active=selected
             self._refresh_buttons()
-            selected.pack(fill="both",expand=True)
             self.heading.configure(text=self.titles[selected])
         if selected is not page:
             selected.select(page)
-        self._notify_change()
+        self._schedule_present()
 
-    def _notify_change(self):
-        self._notified_selection=self.select()
-        self.on_change()
+    def _stop_present(self,event):
+        if event.widget is self.host and self._present_token is not None:
+            self.host.after_cancel(self._present_token)
+            self._present_token=None
+
+    def _schedule_present(self):
+        if self._notified_selection==self.select() and self._presented is self.active:
+            return
+        if self._present_token is None:
+            self._present_token=self.host.after_idle(self._present)
+
+    def _present(self):
+        self._present_token=None
+        chosen=self.active
+        current=self.select()
+        if chosen is not self._presented:
+            old=self._presented
+            # Page geometry always fills a stable host; it must not force
+            # all surrounding columns to remeasure on a route change.
+            chosen.place(x=0,y=0,relwidth=1,relheight=1)
+            chosen.tkraise()
+            if old is not None:
+                old.place_forget()
+            self._presented=chosen
+        if current!=self._notified_selection:
+            self._notified_selection=current
+            self.on_change()
 
     def _tab_changed(self,group):
-        if self.active is group and self.select()!=self._notified_selection:
-            self._notify_change()
+        if self.active is group:
+            self._schedule_present()
 
 def preview(home,store,open_tasks,task_action=None):
     from .appointment import title_preview,model_label
@@ -240,7 +269,7 @@ def preview(home,store,open_tasks,task_action=None):
     panel.pack(fill="both",expand=True)
     line=tk.Frame(panel,bg=PANEL)
     line.pack(fill="x")
-    tk.Label(line,text="当前任务",bg=PANEL,fg=INK,font=(FONT,11,"bold")).pack(side="left")
+    tk.Label(line,text="当前任务",bg=PANEL,fg=INK,font=font("section")).pack(side="left")
     ttk.Button(line,text="查看全部  ›",command=open_tasks).pack(side="right")
     rows=tk.Frame(panel,bg=PANEL)
     rows.pack(fill="both",expand=True,pady=(8,0))
@@ -276,19 +305,19 @@ def preview(home,store,open_tasks,task_action=None):
             line=tk.Frame(rows,bg=PANEL,pady=5)
             line.pack(fill="x")
             _group,_symbol,fg,bg=TASK_TONES[tone]
-            badge=tk.Label(line,bg=bg,fg=fg,text=caption,font=(FONT,9,"bold"),padx=8,pady=3)
+            badge=tk.Label(line,bg=bg,fg=fg,text=caption,font=font("label"),padx=8,pady=3)
             badge.is_task_badge=True
             badge.pack(side="left",padx=(0,10))
-            meta=tk.Label(line,bg=PANEL,fg=SOFT,text=model,font=(FONT,9))
+            meta=tk.Label(line,bg=PANEL,fg=SOFT,text=model,font=font("caption"))
             meta.pack(side="right",padx=(10,0))
             body=tk.Frame(line,bg=PANEL)
             body.pack(side="left",fill="x",expand=True)
             name=tk.Label(body,bg=PANEL,fg=INK,text=title.replace(chr(10)," ")[:44],
-                          font=(FONT,10),anchor="w")
+                          font=font("body"),anchor="w")
             name.pack(fill="x")
             labels=[badge,meta,body,name]
             if when:
-                hint=tk.Label(body,bg=PANEL,fg=SOFT,text=when,font=(FONT,9),anchor="w")
+                hint=tk.Label(body,bg=PANEL,fg=TIME_INK,text=when,font=font("caption"),anchor="w")
                 hint.pack(fill="x")
                 labels.append(hint)
             def context(event,job_id=jid,row=line):

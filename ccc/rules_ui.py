@@ -90,29 +90,32 @@ class _RulePicker:
         title = str(item.get("title") or "未命名会话")
         separator = "  ·  "
 
-        def compose(details, reserve_title=False):
+        def compose(details, minimum_title=0):
             tail=separator.join(details)
             measure=self._label_font.measure
             if measure(tail)>width:
                 return None
             title_width=width-measure(separator+tail)
-            if reserve_title and title_width<min(measure(title),measure("\u2026")):
+            if title_width<minimum_title:
                 return None
             clipped=self._ellipsize_middle(title,max(0,title_width))
             return f"{clipped}{separator}{tail}" if clipped else tail
 
         ending=[date,short_id] if date else [short_id]
-        label=compose(metadata+ending,reserve_title=True)
+        measure=self._label_font.measure
+        # At high DPI, yield model text before truncating a short session title.
+        title_floor=min(measure(title),measure("\u4f1a\u8bdd\u6807\u9898"))
+        label=compose(metadata+ending,minimum_title=title_floor)
         if label is not None:
             return label
         # Model names can be long at high DPI. Preserve a complete date and
         # recognizable ID before spending the entire width on the model.
         if metadata:
-            margin=self._label_font.measure("\u2026"+separator*2+separator.join(ending))
+            margin=title_floor+measure(separator*2+separator.join(ending))
             budget=max(0,min(int(width*.40),width-margin))
             model=self._ellipsize_middle(metadata[0],budget)
             if model:
-                label=compose([model]+ending,reserve_title=True)
+                label=compose([model]+ending,minimum_title=title_floor)
                 if label is not None:
                     return label
         return compose(ending) or short_id
@@ -156,6 +159,13 @@ class _RulePicker:
         while size < len(value) and any(other != value and other.endswith(value[-size:])
                                         for other in identifiers):
             size += 1
+        if size > 10:
+            tail = value[-8:]
+            for head_size in range(1, size-9):
+                head = value[:head_size]
+                if not any(other != value and other.startswith(head) and other.endswith(tail)
+                           for other in identifiers):
+                    return head + "\u2026" + tail
         return value[-size:]
 
     def _clear_search_placeholder(self, _event=None):

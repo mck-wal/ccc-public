@@ -3,6 +3,24 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def _listen_for_structure(canvas):
+    """One dispatcher per toplevel. An off-screen canvas item can shrink without
+    receiving Configure: child Map/Unmap still notifies its owning viewport."""
+    root = canvas.winfo_toplevel()
+    if getattr(root, "_ccc_viewport_listener", False):
+        return
+    def changed(event):
+        obj = event.widget
+        while isinstance(obj, tk.Misc):
+            port = getattr(obj, "_ccc_viewport_body", None)
+            if port is not None:
+                port._reflow()
+            obj = obj.master
+    for sequence in ("<Map>", "<Unmap>"):
+        root.bind(sequence, changed, add="+")
+    root._ccc_viewport_listener = True
+
+
 class FrameViewport:
     """Keep a canvas at y=0 when the body fits and clamp to real content otherwise."""
 
@@ -14,6 +32,11 @@ class FrameViewport:
         self._region=None
         self._pending=None
         self.visible=False
+        self._scroll_pending=None
+        self._target=None
+        self._subpixel=0.0
+        self._viewport_height=1
+        self._visible_width=0
         self.canvas._ccc_frame_viewport=self
         parent=canvas.master
         parent.grid_columnconfigure(col,minsize=bar.winfo_reqwidth())
@@ -22,32 +45,29 @@ class FrameViewport:
         canvas.configure(yscrollcommand=bar.set,confine=True,yscrollincrement=0)
         canvas.bind("<Configure>",self._resized,add="+")
         body.bind("<Configure>",self._reflow,add="+")
-        scope=canvas.winfo_toplevel()
-        bindings=[(seq,scope.bind(seq,self._descendant_changed,add="+")) for seq in ("<Map>","<Unmap>")]
+        body._ccc_viewport_body=self
+        _listen_for_structure(canvas)
         def destroy(event):
             if event.widget is not canvas:
                 return
-            if self._pending is not None:
-                try:
-                    canvas.after_cancel(self._pending)
-                except tk.TclError:
-                    pass
-                self._pending=None
-            for sequence,callback in bindings:
-                try:
-                    scope.unbind(sequence,callback)
-                except tk.TclError:
-                    pass
+            for timer in (self._pending,self._scroll_pending):
+                if timer is not None:
+                    try:
+                        canvas.after_cancel(timer)
+                    except tk.TclError:
+                        pass
+            self._pending=self._scroll_pending=None
+            self._target=None
         canvas.bind("<Destroy>",destroy,add="+")
+        canvas.bind("<Unmap>",self._cancel_scroll,add="+")
         self.refresh()
 
-    def _descendant_changed(self,event):
-        widget=event.widget
-        while isinstance(widget,tk.Misc):
-            if widget is self.body:
-                self._reflow()
-                break
-            widget=getattr(widget,"master",None)
+    def _cancel_scroll(self,_event=None):
+        if self._scroll_pending is not None:
+            self.canvas.after_cancel(self._scroll_pending)
+            self._scroll_pending=None
+        self._target=None
+        self._subpixel=0.0
 
     def _reflow(self,_event=None):
         if self._pending is None and self.canvas.winfo_exists():
@@ -58,8 +78,11 @@ class FrameViewport:
         self.refresh()
 
     def _resized(self,event):
-        self.canvas.itemconfigure(self.item,width=max(1,event.width))
-        self.refresh()
+        width=max(1,event.width)
+        if width != self._visible_width:
+            self.canvas.itemconfigure(self.item,width=width)
+            self._visible_width=width
+        self._reflow()
 
     @property
     def can_scroll(self):
@@ -70,7 +93,9 @@ class FrameViewport:
         if not canvas.winfo_exists():
             return
         w=max(1,canvas.winfo_width())
-        viewport=max(1,canvas.winfo_height())
+        if top:
+            self._cancel_scroll()
+        viewport=self._viewport_height=max(1,canvas.winfo_height())
         body_height=max(1,self.body.winfo_reqheight())
         before=max(0,canvas.canvasy(0))
         self.height=max(body_height,viewport)
@@ -90,13 +115,37 @@ class FrameViewport:
         if abs(canvas.canvasy(0)-target)>.5:
             canvas.yview_moveto(target/self.height)
 
+    def scroll_wheel(self, event):
+        number=getattr(event,"num",None)
+        if number in (4,5):
+            self.scroll_units(-3 if number==4 else 3)
+        else:
+            delta=getattr(event,"delta",0) or 0
+            self.scroll_units(-delta / 40)
+
     def scroll_units(self,units):
-        self.refresh()
-        if not self.visible:
+        if not self.visible or not units:
             return
-        last=max(0,self.height-self.canvas.winfo_height())
-        target=min(last,max(0,self.canvas.canvasy(0)+units*16))
-        self.canvas.yview_moveto(target/self.height)
+        if self._target is None:
+            self._target=self.canvas.canvasy(0)+self._subpixel
+        # Clamp each intent so a rapid reversal at either edge feels immediate.
+        limit=max(0,self.height-self._viewport_height)
+        self._target=min(limit,max(0,self._target+units*16))
+        if self._scroll_pending is None:
+            self._scroll_pending=self.canvas.after_idle(self._flush_scroll)
+
+    def _flush_scroll(self):
+        self._scroll_pending=None
+        desired,self._target=self._target,None
+        if not self.visible or desired is None:
+            return
+        limit=max(0,self.height-self._viewport_height)
+        target=min(limit,max(0,desired))
+        before=self.canvas.canvasy(0)
+        pixel=round(target)
+        if before!=pixel:
+            self.canvas.yview_moveto(pixel/self.height)
+        self._subpixel=target-pixel
 
     def bind_wheel(self,scope):
         """Do not send nested Text/Listbox/Treeview wheel events to the outer form."""

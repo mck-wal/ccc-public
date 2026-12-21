@@ -3,6 +3,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from itertools import groupby
 from .clock_ui import format_ts
+from .typography import font
 import math
 import tkinter as tk
 from tkinter import ttk
@@ -291,7 +292,7 @@ class Probe:
                 # out of the data region so it cannot suggest a sample position.
                 top,bottom=f.bands[key]
                 canvas.create_text((f.right+f.w)/2,(top+bottom)/2,
-                                   text="未记录",fill=TIME_INK,font=(FONT,9),
+                                   text="未记录",fill=TIME_INK,font=font("caption"),
                                    tags=("quota-probe","quota-unknown-"+key))
                 continue
             cy=f.y(key,val)
@@ -382,8 +383,8 @@ def paint(canvas,rows,start,end,mini=False,*,context_events=None):
             for v in (0,50,100):
                 y=frame.y(key,v)
                 canvas.create_line(left,y,right,y,fill=GRID,dash=(2,5) if v==50 else ())
-                if v in (0,100) and bottom-top>23*s:
-                    canvas.create_text(left-4*s,y,text=f"{v}%",anchor="e",fill=TIME_INK,font=(FONT,9))
+                if v in (0,100) and bottom-top > 2*frame.axis_font.metrics("linespace")+2*s:
+                    canvas.create_text(left-4*s,y,text=f"{v}%",anchor="e",fill=TIME_INK,font=font("axis"))
         pattern=frame.axis_pattern
         spacing=max(135*s,frame.axis_font.measure("下午 12:00")+26*s)
         n=max(1,min(7,int((right-left)//spacing))) if frame.show_axis else -1

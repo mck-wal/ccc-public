@@ -114,9 +114,9 @@ class PricingTest(unittest.TestCase):
         page.form_view = outer
         for widget in (tree, win, tree.master):
             self.assertIsNone(page._mousewheel(SimpleNamespace(widget=widget, delta=-120)))
-        outer.scroll_units.assert_not_called()
+        outer.scroll_wheel.assert_not_called()
         self.assertEqual(page._mousewheel(SimpleNamespace(widget=page.page, delta=-120)), "break")
-        outer.scroll_units.assert_called_once()
+        outer.scroll_wheel.assert_called_once()
 
     def test_web_uses_explicit_comparables_not_arbitrary_aliases(self):
         records = [row(str(i), m) for i, m in enumerate(p.WEB_REFERENCE)]

@@ -12,7 +12,7 @@ FG, MUTED, GREEN, BLUE, AMBER = "#f2f6fa", "#b2bdc7", "#93dbc0", "#a1cdf8", "#ef
 FONT = "Microsoft YaHei UI"
 
 
-def label(parent, text, *, size=9, color=FG, bold=False, **kw):
+def label(parent, text, *, size=10, color=FG, bold=False, **kw):
     return tk.Label(parent, text=text, bg=parent["bg"], fg=color, bd=0,
                     font=(FONT, size, "bold" if bold else "normal"),
                     anchor="w", justify="left", **kw)
@@ -59,7 +59,7 @@ class PriceDetails:
 
         head = tk.Frame(win, bg=BG, padx=14, pady=7)
         head.grid(row=0, column=0, sticky="ew")
-        label(head, scope + "   /   API 参考估算", size=9, bold=True, color=MUTED).pack(anchor="w")
+        label(head, scope + "   /   API 参考估算", size=10, bold=True, color=MUTED).pack(anchor="w")
         self.headline = label(head, total.label, size=17, bold=True, color=GREEN if total.known else MUTED,
                               wraplength=500)
         self.headline.pack(fill="x")
@@ -103,8 +103,8 @@ class PriceDetails:
             tile = tk.Frame(summary, bg=BG, padx=6, pady=3)
             tile.grid(row=0, column=col, padx=2, sticky="nsew")
             summary.columnconfigure(col, weight=1, uniform="metric")
-            for text, size, tint in ((title, 8, MUTED), (value, 10, color)):
-                w = label(tile, text, size=size, color=tint, bold=(size==10), wraplength=140)
+            for text, size, tint in ((title, 10, MUTED), (value, 12, color)):
+                w = label(tile, text, size=size, color=tint, bold=(size==12), wraplength=140)
                 w.pack(fill="x")
                 wrap_to(w, tile, padding=12, floor=25)
 
@@ -116,9 +116,9 @@ class PriceDetails:
                                          show="headings", height=5, selectmode="browse",
                                          style="CostDetails.Treeview")
         style = ttk.Style(tree)
-        normal = tkfont.Font(root=tree, family=FONT, size=9)
+        normal = tkfont.Font(root=tree, family=FONT, size=10)
         style.configure("CostDetails.Treeview", rowheight=max(26, normal.metrics("linespace")+10),
-                        background=CARD, fieldbackground=CARD, foreground=FG, font=(FONT,9))
+                        background=CARD, fieldbackground=CARD, foreground=FG, font=(FONT,10))
         style.map("CostDetails.Treeview", background=[("selected", "#314c62")],
                   foreground=[("selected", "#ffffff")])
         for i, bg in enumerate((CARD, "#212c35")):
@@ -217,7 +217,7 @@ class PriceDetails:
         _section(body, "不重复计费", "非缓存输入 = 输入 − 缓存读取。推理已包含在输出内；不再单独计价。")
         _section(body, "采用的价格", f"{prices.AS_OF} 的 OpenAI Standard 文本 API 公开美元价；"
                  "不含缓存写入附加费、非标准速度、工具、税费或优惠。")
-        line(body, prices.SOURCE, size=8, color=MUTED)
+        line(body, prices.SOURCE, size=10, color=MUTED)
 
 
 def open_price_details(parent, report, scope="当前筛选"):
@@ -239,12 +239,12 @@ def metric_grid(parent, metrics):
     cells = []
     for title, value in metrics:
         tile = tk.Frame(grid, bg=CARD, padx=6, pady=3)
-        label(tile, title, size=8, color=MUTED).pack(anchor="w")
-        number = label(tile, value, size=9, bold=True, wraplength=120)
+        label(tile, title, size=10, color=MUTED).pack(anchor="w")
+        number = label(tile, value, size=10, bold=True, wraplength=120)
         number.pack(fill="x")
         bind_width(number)
         cells.append(tile)
-    em = max(1, tkfont.Font(root=grid, family=FONT, size=9).measure("0"))
+    em = max(1, tkfont.Font(root=grid, family=FONT, size=10).measure("0"))
     last = None
     def arrange(width):
         nonlocal last

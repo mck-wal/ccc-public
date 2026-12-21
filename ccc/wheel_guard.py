@@ -17,6 +17,10 @@ def _ancestors(widget):
 
 
 def _scroll_view(view, event):
+    viewport = getattr(view, "_ccc_frame_viewport", None)
+    if viewport is not None:
+        viewport.scroll_wheel(event)
+        return
     number = getattr(event, "num", None)
     if number in (4, 5):
         units = -3 if number == 4 else 3
@@ -29,11 +33,7 @@ def _scroll_view(view, event):
         view._ccc_wheel_remainder = accumulated - notches * 120
         units = -notches * 3
     if units:
-        viewport=getattr(view,"_ccc_frame_viewport",None)
-        if viewport is not None:
-            viewport.scroll_units(units)
-        else:
-            view.yview_scroll(units, "units")
+        view.yview_scroll(units, "units")
 
 
 def register_scroll_area(container, target, *, enabled=None):

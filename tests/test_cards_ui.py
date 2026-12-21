@@ -165,16 +165,16 @@ class FilterWheelTests(unittest.TestCase):
             self.assertEqual(self.page._filter_mousewheel(
                 SimpleNamespace(widget=self.combo, delta=delta, num="??")
             ), "break")
-        self.page.form_view.scroll_units.assert_called_once_with(3)
-        self.page._schedule_daily_hover_refresh.assert_called_once_with()
+        self.assertEqual([c.args[0].delta for c in self.page.form_view.scroll_wheel.call_args_list], [-40] * 3)
+        self.assertEqual(self.page._schedule_daily_hover_refresh.call_count, 3)
 
     def test_linux_events_and_open_menu_behavior(self):
         event = SimpleNamespace(widget=self.combo, num=4, delta=0)
         self.assertEqual(self.page._filter_mousewheel(event), "break")
-        self.page.form_view.scroll_units.assert_called_once_with(-3)
+        self.page.form_view.scroll_wheel.assert_called_once_with(event)
         self.combo.instate.return_value = True
         self.assertIsNone(self.page._filter_mousewheel(event))
-        self.page.form_view.scroll_units.assert_called_once_with(-3)
+        self.page.form_view.scroll_wheel.assert_called_once_with(event)
 
 
 class CardsPageBatchRenderingTests(unittest.TestCase):

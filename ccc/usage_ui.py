@@ -9,6 +9,7 @@ from .hourly import hours
 from .token_display import compact
 from .usage_charts import range_bounds, usage_status_label
 from .wheel_guard import register_scroll_area
+from .typography import font as typefont, LABEL_INK
 from .dashboard import PANEL, LINE, INK, SOFT, BLUE, GREEN, GOLD, FONT
 from .clock_ui import format_ts, localize_dated_text
 from .hover_help import help_badge
@@ -115,7 +116,7 @@ def build(parent, store, wake=lambda:None):
     mode=tk.StringVar(parent,"模型汇总")
     span=tk.StringVar(parent,"近 7 天")
     for label,var,choices,width in (("视图",mode,views,10),("范围",span,period,9)):
-        tk.Label(options,text=label,bg=PANEL,fg=SOFT,font=(FONT,9)).pack(side="left",padx=(0,4))
+        tk.Label(options,text=label,bg=PANEL,fg=SOFT,font=typefont("caption")).pack(side="left",padx=(0,4))
         ttk.Combobox(options,textvariable=var,values=list(choices),state="readonly",width=width).pack(side="left",padx=(0,8))
     def save_csv():
         from .usage_csv import export
@@ -161,7 +162,7 @@ def build(parent, store, wake=lambda:None):
         deck.columnconfigure(index,weight=1,uniform="metric")
         card=tk.Frame(deck,bg="#1c242c",highlightthickness=1,highlightbackground=LINE)
         card.grid(row=0,column=index,sticky="nsew",padx=(0,6 if index<3 else 0))
-        caption=tk.Label(card,bg="#1c242c",fg=SOFT,font=(FONT,9),anchor="w")
+        caption=tk.Label(card,bg="#1c242c",fg=LABEL_INK,font=typefont("label"),anchor="w")
         value=tk.Label(card,bg="#1c242c",fg=tint,font=(FONT,15,"bold"),anchor="w")
         caption.pack(fill="x",padx=9,pady=(2,0))
         value.pack(fill="x",padx=9,pady=(0,2))
@@ -170,7 +171,7 @@ def build(parent, store, wake=lambda:None):
         for (caption,value),(label,number) in zip(cards,entries):
             caption.configure(text=label)
             value.configure(text=number)
-    tk.Label(page,textvariable=summary,bg=PANEL,fg=SOFT,font=(FONT,9),anchor="w").pack(fill="x",padx=12,pady=(1,2))
+    tk.Label(page,textvariable=summary,bg=PANEL,fg=SOFT,font=typefont("caption"),anchor="w").pack(fill="x",padx=12,pady=(1,2))
 
     box = ttk.Frame(page)
     box.pack(fill="both", expand=True, padx=12, pady=(0,6))
@@ -190,7 +191,7 @@ def build(parent, store, wake=lambda:None):
     identities = {}
     scale = max(1,float(tree.winfo_fpixels("1i"))/96)
     layout_kind = None
-    inspector=tk.Label(page,bg="#202c38",fg="#dce6ed",font=(FONT,9),
+    inspector=tk.Label(page,bg="#202c38",fg="#dce6ed",font=typefont("caption"),
                        anchor="w",justify="left",padx=9,pady=4)
 
     def show_selected_model(_event=None):

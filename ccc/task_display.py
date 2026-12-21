@@ -1,6 +1,7 @@
 """Task table sizing and conservative explanations for legacy resume notes."""
 
 from .store import STATES
+from .typography import font
 
 EXTERNAL_HANDOFF_LABEL = "原会话已接手"
 _EXTERNAL_HANDOFF_PREFIX = "原会话已由外部接手"
@@ -79,7 +80,7 @@ class TaskFilters:
         for name in TASK_FILTERS:
             fg=next((v[2] for v in TASK_TONES.values() if v[0]==name),"#e2eaf3")
             btn=tk.Button(parent,text=name+"  0",command=lambda n=name:selected.set(n),
-                          font=("Microsoft YaHei UI",9,"bold"),padx=7,pady=3,
+                          font=font("label"),padx=7,pady=3,
                           bd=0,relief="flat",bg="#1e252b",fg=fg,activeforeground="#ffffff",
                           activebackground="#344656",cursor="hand2",takefocus=True,
                           highlightthickness=1,highlightbackground="#35414b",highlightcolor="#b5d9ff")

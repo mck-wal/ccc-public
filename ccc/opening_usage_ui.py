@@ -10,19 +10,20 @@ import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from time import time
 from .token_display import compact, exact
+from .typography import PRIMARY_INK, SECONDARY_INK, LABEL_INK, TIME_INK, font
 
 
 BG = "#0e1114"
 PANEL = "#181c20"
 PANEL_ALT = "#20262c"
 BORDER = "#272e34"
-TEXT = "#e3e9ee"
-MUTED = "#91a0ad"
+TEXT = PRIMARY_INK
+MUTED = SECONDARY_INK
 BLUE = "#568fc5"
 ORANGE = "#c47a4c"
 GREEN = "#4b9878"
 GREY = "#697782"
-FONT = "Microsoft YaHei UI"
+
 
 PERIODS = ("本月", "7天", "30天", "90天", "1年", "全部")
 STATE_LABELS = {
@@ -217,8 +218,8 @@ def _draw_chart(canvas, rows, group_by="day", *, older=0, groups=None):
     if height <= 1:
         height = canvas.winfo_reqheight()
 
-    axis_style = (FONT, 8)
-    amount_style = (FONT, 9, "bold")
+    axis_style = font("axis")
+    amount_style = font("label")
     axis_font = tkfont.Font(root=canvas, font=axis_style)
     amount_font = tkfont.Font(root=canvas, font=amount_style)
     line_height = max(axis_font.metrics("linespace"), amount_font.metrics("linespace"))
@@ -291,7 +292,7 @@ def _draw_chart(canvas, rows, group_by="day", *, older=0, groups=None):
                                width=2, tags="opening_zero")
             y = bottom - 4
         rectangles.append((x0, y, x1, bottom))
-        canvas.create_text(center, bottom + 3, text=date, anchor="n", fill=MUTED,
+        canvas.create_text(center, bottom + 3, text=date, anchor="n", fill=TIME_INK,
                            font=axis_style, tags="opening_date")
         canvas.create_text(center, bottom + gap + 3, text=amount, anchor="n",
                            fill=MUTED if group["total"] is None else TEXT,
@@ -350,11 +351,11 @@ def build(parent, store):
     heading.pack(side="left", fill="x", expand=True)
     tk.Label(
         heading, text="自动开启用量", bg=BG, fg=TEXT,
-        font=(FONT, 18, "bold"), anchor="w",
+        font=font("title"), anchor="w",
     ).pack(anchor="w")
     tk.Label(
         heading, text="仅统计 CCC 为开启五小时窗口发出的请求 Token",
-        bg=BG, fg=MUTED, font=(FONT, 9), anchor="w",
+        bg=BG, fg=MUTED, font=font("caption"), anchor="w",
     ).pack(anchor="w", pady=(2, 0))
 
     def button(parent_frame, text, command, active=False, compact=False):
@@ -365,7 +366,7 @@ def build(parent, store):
             activebackground="#344653", activeforeground=TEXT,
             relief="flat", bd=0, highlightthickness=0,
             padx=9 if compact else 12, pady=4 if compact else 6,
-            font=(FONT, 8 if compact else 9), cursor="hand2",
+            font=font("caption"), cursor="hand2",
         )
 
     def export_csv():
@@ -432,7 +433,7 @@ def build(parent, store):
                 4 + (index + 0.5) * segment, height / 2,
                 text=label,
                 fill="#c8e0f5" if index == selected else MUTED,
-                font=(FONT, 9),
+                font=font("caption"),
             )
 
     def select_period(value):
@@ -471,11 +472,11 @@ def build(parent, store):
     metric_values = {}
     for index, (key, label, unit) in enumerate(metric_specs):
         cell = tk.Frame(summary, bg=PANEL)
-        cell.pack(side="left", fill="both", expand=True, padx=(16, 12), pady=10)
-        tk.Label(cell, text=label, bg=PANEL, fg=MUTED, font=(FONT, 9), anchor="w").pack(anchor="w")
-        value = tk.Label(cell, text="—", bg=PANEL, fg=TEXT, font=(FONT, 17, "bold"), anchor="w")
+        cell.pack(side="left", fill="both", expand=True, padx=(12, 9), pady=7)
+        tk.Label(cell, text=label, bg=PANEL, fg=LABEL_INK, font=font("label"), anchor="w").pack(anchor="w")
+        value = tk.Label(cell, text="—", bg=PANEL, fg=TEXT, font=font("value"), anchor="w")
         value.pack(anchor="w", pady=(2, 0))
-        tk.Label(cell, text=unit, bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(anchor="w")
+        tk.Label(cell, text=unit, bg=PANEL, fg=MUTED, font=font("caption"), anchor="w").pack(anchor="w")
         metric_values[key] = value
         if key in ("total", "average"):
             value.configure(cursor="hand2")
@@ -490,9 +491,9 @@ def build(parent, store):
     chart_titles = tk.Frame(chart_header, bg=PANEL)
     chart_titles.pack(side="left", fill="x", expand=True)
     tk.Label(chart_titles, text="请求 Token 趋势", bg=PANEL, fg=TEXT,
-             font=(FONT, 10, "bold"), anchor="w").pack(anchor="w")
+             font=font("section"), anchor="w").pack(anchor="w")
     tk.Label(chart_titles, text="柱下固定显示日期和用量；双击某柱查看精确数",
-             bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w").pack(anchor="w", pady=(1, 0))
+             bg=PANEL, fg=MUTED, font=font("caption"), anchor="w").pack(anchor="w", pady=(1, 0))
     group_buttons = {}
 
     def select_group(value):
@@ -517,11 +518,11 @@ def build(parent, store):
     legend.pack(fill="x", padx=14, pady=(5, 0))
     for state in STACK_ORDER:
         tk.Label(legend, text="●", bg=PANEL, fg=STATE_COLORS[state],
-                 font=(FONT, 8)).pack(side="left")
+                 font=font("caption")).pack(side="left")
         tk.Label(legend, text=STATE_LABELS[state], bg=PANEL, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=(3, 13))
+                 font=font("caption")).pack(side="left", padx=(3, 13))
 
-    chart_line = tkfont.Font(root=page, font=(FONT, 9, "bold")).metrics("linespace")
+    chart_line = tkfont.Font(root=page, font=font("label")).metrics("linespace")
     chart = tk.Canvas(chart_panel, bg=PANEL, highlightthickness=0,
                       width=1, height=max(120, chart_line * 7 + 6))
     chart.pack(fill="x", padx=10, pady=(0, 2))
@@ -547,7 +548,7 @@ def build(parent, store):
     older_button.pack(side="left", padx=(0, 4))
     newer_button.pack(side="left", padx=(0, 4))
     latest_button.pack(side="left", padx=(0, 8))
-    chart_span = tk.Label(chart_nav, text="", bg=PANEL, fg=MUTED, font=(FONT, 8), anchor="w")
+    chart_span = tk.Label(chart_nav, text="", bg=PANEL, fg=TIME_INK, font=font("caption"), anchor="w")
     chart_span.pack(side="left", fill="x", expand=True)
 
     detail_panel = tk.Frame(page, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
@@ -555,9 +556,9 @@ def build(parent, store):
     detail_header = tk.Frame(detail_panel, bg=PANEL)
     detail_header.pack(fill="x", padx=14, pady=(9, 6))
     tk.Label(detail_header, text="开启明细", bg=PANEL, fg=TEXT,
-             font=(FONT, 10, "bold"), anchor="w").pack(side="left")
+             font=font("section"), anchor="w").pack(side="left")
     row_count = tk.Label(detail_header, text="0 条记录", bg=PANEL, fg=MUTED,
-                         font=(FONT, 8), anchor="e")
+                         font=font("caption"), anchor="e")
     row_count.pack(side="right")
 
     table_frame = tk.Frame(detail_panel, bg=PANEL)
@@ -566,12 +567,12 @@ def build(parent, store):
     style.configure(
         "OpeningUsage.Treeview",
         background=PANEL, fieldbackground=PANEL, foreground=TEXT,
-        rowheight=27, borderwidth=0, font=(FONT, 9),
+        rowheight=max(27, chart_line + 6), borderwidth=0, font=font("table"),
     )
     style.configure(
         "OpeningUsage.Treeview.Heading",
         background=PANEL_ALT, foreground="#bdc9d2", relief="flat",
-        borderwidth=0, font=(FONT, 9, "bold"),
+        borderwidth=0, font=font("label"),
     )
     style.map(
         "OpeningUsage.Treeview",
@@ -618,7 +619,7 @@ def build(parent, store):
 
     status = tk.Label(
         detail_panel, text="", bg=PANEL, fg=MUTED,
-        font=(FONT, 8), anchor="w", justify="left",
+        font=font("caption"), anchor="w", justify="left",
     )
     status.pack(fill="x", padx=14, pady=(5, 9))
 

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 import tkinter as tk
+from .typography import TIME_INK, font
 from tkinter import ttk
 
 from .clock_ui import format_ts, localize_dated_text
@@ -81,10 +82,10 @@ class RunLog:
         self.desktop = None
         header = tk.Frame(parent, bg=PANEL, padx=12, pady=10)
         header.pack(fill="x", pady=(0, 8))
-        self.title = tk.Label(header, text="最近运行", font=(FONT, 12, "bold"),
+        self.title = tk.Label(header, text="最近运行", font=font("section"),
                               fg=INK, bg=PANEL, anchor="w")
         self.title.pack(anchor="w")
-        self.context = tk.Label(header, text="", font=(FONT, 9), fg=SOFT, bg=PANEL, anchor="w")
+        self.context = tk.Label(header, text="", font=font("caption"), fg=SOFT, bg=PANEL, anchor="w")
         self.context.pack(anchor="w", pady=(1, 7))
         toolbar = tk.Frame(header, bg=PANEL)
         toolbar.pack(fill="x")
@@ -98,10 +99,10 @@ class RunLog:
         self.latest.pack(side="right")
         body = tk.Frame(parent, bg=BG, highlightthickness=1, highlightbackground=LINE)
         body.pack(fill="both", expand=True)
-        self.view = tk.Text(body, font=(FONT, 10), height=6, borderwidth=0, wrap="word",
-                            padx=13, pady=9, spacing1=5, spacing3=5,
+        self.view = tk.Text(body, font=font("body"), height=6, borderwidth=0, wrap="word",
+                            padx=13, pady=9, spacing1=4, spacing3=4,
                             background=BG, foreground=INK, state="disabled")
-        self.view.tag_configure("log-time", foreground="#92a6b7")
+        self.view.tag_configure("log-time", foreground=TIME_INK, font=font("caption"))
         self.view.tag_configure("log-empty", foreground=SOFT)
         for key, (_, fg, bg) in LOG_LEVELS.items():
             self.view.tag_configure("log-"+key, foreground=fg, background=bg)

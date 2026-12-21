@@ -30,7 +30,7 @@ def build(page, *, checker=None, browser=None, updater=None, update_notice=""):
     line("仅在你点击时访问 GitHub，不上传账号、会话或使用记录。"
          "一键更新会先验证发布签名；只重启 CCC，保留本机数据。"
          if updater else "仅在你点击时访问 GitHub，不上传账号、会话或使用记录。"
-         "此安装方式请从官方发行页手动更新。", 9, SOFT)
+         "此安装方式请从官方发行页手动更新。", 10, SOFT)
     notes = line("", 10)
     results = Queue()
     timer = None

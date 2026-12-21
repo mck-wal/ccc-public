@@ -5,6 +5,7 @@ from .clock_ui import format_dt, format_ts
 import math
 from .quota_chart import History, Readout, remaining, fmt, paint, legend
 import tkinter as tk
+from .typography import LABEL_INK, font
 from tkinter import messagebox, ttk
 from time import time
 from .token_display import compact
@@ -396,8 +397,8 @@ def build(parent, store):
                         highlightthickness=1,highlightbackground="#354457")
         card.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 5, 0))
         cards.columnconfigure(index, weight=1, uniform="usage-card")
-        tk.Label(card, text=title, bg=surface, fg="#b6c7d7",
-                 font=("Microsoft YaHei UI", 9)).pack(anchor="w")
+        tk.Label(card, text=title, bg=surface, fg=LABEL_INK,
+                 font=font("label")).pack(anchor="w")
         value = tk.Label(card, text="—", bg=surface, fg=tints[index],
                          font=("Microsoft YaHei UI", 15, "bold"))
         value.pack(anchor="w", pady=(3, 0))

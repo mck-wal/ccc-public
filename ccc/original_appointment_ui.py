@@ -10,6 +10,7 @@ from .dashboard import BG, FONT, GOLD, INK, PANEL, SOFT
 from .dialog_position import show_centered
 from .rules_picker import parse_session_paste
 from .schedule_fields import parse_local
+from .typography import font
 
 
 def _register(store, thread_id, prompt, due, out):
@@ -59,7 +60,7 @@ def show(parent, store, on_saved, *, register=_register):
     win.rowconfigure(4,weight=1)
     def text(value,row,*,strong=False):
         field=tk.Label(win,text=value,anchor="w",justify="left",bg=PANEL,fg=INK if strong else SOFT,
-                       font=(FONT,11 if strong else 9,"bold" if strong else "normal"))
+                       font=font("section" if strong else "caption"))
         field.grid(row=row,column=0,sticky="ew",padx=16,pady=(6,2))
         return field
     text("粘贴原 Codex 会话链接或 ID",0,strong=True)
@@ -80,7 +81,7 @@ def show(parent, store, on_saved, *, register=_register):
     body.grid(row=4,column=0,sticky="nsew",padx=16,pady=(3,0))
     body.rowconfigure(1,weight=1)
     body.columnconfigure(0,weight=1)
-    tk.Label(body,text="要发给这个会话的内容",bg=BG,fg=INK,font=(FONT,9,"bold"),
+    tk.Label(body,text="要发给这个会话的内容",bg=BG,fg=INK,font=font("label"),
              anchor="w").grid(row=0,column=0,sticky="ew",padx=8,pady=(4,0))
     prompt=tk.Text(body,bg=BG,fg=INK,insertbackground=INK,padx=8,pady=5,height=7,wrap="word",bd=0)
     prompt.grid(row=1,column=0,sticky="nsew")

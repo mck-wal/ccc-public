@@ -1,5 +1,6 @@
 """Reusable, non-modal delayed hover help for Tk widgets."""
 import tkinter as tk
+from .typography import font
 
 
 
@@ -24,7 +25,7 @@ def help_badge(owner,title,text,*,background="#181c20",delay_ms=480):
     badge=tk.Button(owner,text="?",bg=background,fg="#93befb",activebackground="#283847",
                     activeforeground="#eef6ff",height=1,width=2,bd=0,padx=1,pady=0,
                     highlightthickness=1,highlightbackground=background,highlightcolor="#78adff",
-                    font=("Microsoft YaHei UI",9,"bold"),relief="flat",takefocus=True)
+                    font=font("label"),relief="flat",takefocus=True)
     help_ui=HoverHelp(badge,text,delay_ms=delay_ms,title=title)
     badge.ccc_help=help_ui
     badge.bind("<FocusIn>",help_ui._on_enter,add="+")
@@ -69,9 +70,9 @@ class HoverHelp:
         card.pack()
         if title:
             tk.Label(card,text=title,bg="#1e2b37",fg="#b4d5ff",
-                     font=("Microsoft YaHei UI",9,"bold"),anchor="w").pack(fill="x",pady=(0,4))
+                     font=font("label"),anchor="w").pack(fill="x",pady=(0,4))
         self._popup_label = tk.Label(card, bg="#1e2b37", fg="#edf2f4",
-                                     font=("Microsoft YaHei UI", 9), justify="left",
+                                     font=font("caption"), justify="left",
                                      anchor="w", padx=0, pady=0, wraplength=340,
                                      takefocus=False, borderwidth=0)
         self._popup_label.pack()
@@ -85,14 +86,37 @@ class HoverHelp:
                 funcid = target.bind(sequence, callback, add="+")
                 if funcid:
                     self._bindings.append((target, sequence, funcid))
+        # Only the hovered/pending help needs dismiss events. Registering every
+        # tooltip on root Configure used to turn one child layout into N Python
+        # callbacks and N Tcl event conversions, including on inactive pages.
+        self._root_bindings = []
+        self._showing = False
+
+    def _watch_interactions(self):
+        if self._global_bindings or self._closed:
+            return
         for sequence in self.GLOBAL_EVENTS:
             funcid = self.root.bind_all(sequence, self._on_global_event, add="+")
             if funcid:
                 self._global_bindings.append((sequence, funcid))
-        for sequence in ("<FocusOut>", "<Unmap>", "<Destroy>", "<Configure>"):
+        for sequence in ("<FocusOut>", "<Unmap>", "<Configure>"):
             funcid = self.root.bind(sequence, self._on_root_event, add="+")
             if funcid:
-                self._bindings.append((self.root, sequence, funcid))
+                self._root_bindings.append((sequence, funcid))
+
+    def _unwatch_interactions(self):
+        for sequence, funcid in self._root_bindings:
+            try:
+                self.root.unbind(sequence, funcid)
+            except tk.TclError:
+                pass
+        self._root_bindings.clear()
+        for sequence, funcid in self._global_bindings:
+            try:
+                self.root._unbind(("bind", "all", sequence), funcid)
+            except tk.TclError:
+                pass
+        self._global_bindings.clear()
 
     @staticmethod
     def _descendants(widget):
@@ -109,6 +133,7 @@ class HoverHelp:
             return
         self._cancel_leave()
         self._cancel_show()
+        self._watch_interactions()
         self._timer = self.root.after(self.delay_ms, self._show)
 
     def _on_leave(self, _event=None):
@@ -150,7 +175,9 @@ class HoverHelp:
             content = self.text() if callable(self.text) else self.text
             content = str(content or "").strip()
             if not content or not self.widget.winfo_exists():
+                self.dismiss()
                 return
+            self._watch_interactions()
             scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
             width,height=self.root.winfo_width(),self.root.winfo_height()
             # Used only when the owner is still in its first layout cycle.
@@ -167,6 +194,7 @@ class HoverHelp:
             x,y=beside(anchor,bounds,size,max(8,int(10*scale)))
             self._popup.place(x=x,y=y)
             self._popup.lift()
+            self._showing = True
         except (tk.TclError, AttributeError, TypeError, ValueError):
             self.dismiss()
 
@@ -220,7 +248,9 @@ class HoverHelp:
     def dismiss(self):
         self._cancel_show()
         self._cancel_leave()
-        if not self._closed:
+        self._unwatch_interactions()
+        if self._showing and not self._closed:
+            self._showing = False
             try:
                 self._popup.place_forget()
             except tk.TclError:
@@ -240,12 +270,7 @@ class HoverHelp:
             except tk.TclError:
                 pass
         self._bindings.clear()
-        for sequence, funcid in self._global_bindings:
-            try:
-                self.root._unbind(("bind", "all", sequence), funcid)
-            except tk.TclError:
-                pass
-        self._global_bindings.clear()
+        self._unwatch_interactions()
         try:
             self._popup.destroy()
         except tk.TclError:
