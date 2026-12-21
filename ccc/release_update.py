@@ -1,5 +1,5 @@
 """Opt-in, metadata-only stable release check. This module never downloads or installs a package."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from http.client import HTTPException, RemoteDisconnected, IncompleteRead
 import json
@@ -38,6 +38,7 @@ class Release:
     asset_name: str = ""
     sha256: str = ""  # Integrity metadata only: no digest from either source, even present, authorizes installation.
     asset_size: int = 0  # The public HTML does not supply an exact byte count.
+    manifest: bytes = field(default=b"", repr=False, compare=False)  # Only the raw official pointer; not yet trusted for install.
 
 
 def _parts(value):
@@ -108,17 +109,23 @@ def _no_duplicates(pairs):
     return values
 
 
+def parse_manifest_bytes(raw, current):
+    if not isinstance(raw, bytes) or len(raw) > _MANIFEST_LIMIT:
+        raise UpdateUnavailable("发行信息过大或格式无效")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
+    except (ValueError, RecursionError) as exc:
+        raise UpdateUnavailable("更新清单不是有效的发行数据") from exc
+    return parse_manifest(data, current)
+
+
 def _manifest(current, opener):
     request = _request(MANIFEST_URL, "application/json")
     # This is a manual check. Ask intermediaries to revalidate without changing the URL.
     request.add_header("Cache-Control", "no-cache")
     with opener(request, timeout=6) as resp:
         raw = _body(resp, MANIFEST_URL, _MANIFEST_LIMIT)
-    try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
-    except (ValueError, RecursionError) as exc:
-        raise UpdateUnavailable("更新清单不是有效的发行数据") from exc
-    return parse_manifest(data, current)
+    return replace(parse_manifest_bytes(raw, current), manifest=raw)
 
 
 class _PublishedAsset(HTMLParser):

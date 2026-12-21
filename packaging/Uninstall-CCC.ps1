@@ -35,7 +35,7 @@ function Get-CccFootprint([string]$base) {
     Assert-CccPlain $mf
     if ((Get-Item -LiteralPath $mf).Length -gt 4MB) {throw '清单过大'}
     $m=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($mf,[Text.Encoding]::UTF8))
-    if ($m.product -cne 'CodexControlCenter' -or $m.format -ne 1 -or $m.version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$' -or [IO.Path]::GetFileName($base) -ine ('CCC-'+$m.version+'-win64')) {throw '目录与 CCC 发行清单不匹配。'}
+    if ($m.product -cne 'CodexControlCenter' -or $m.format -ne 1 -or $m.version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$' -or [IO.Path]::GetFileName($base) -notmatch '^CCC-\d+\.\d+\.\d+(?:\.\d+)?-win64$') {throw '目录与 CCC 发行清单不匹配。'}
     $allowed=@('CCC.exe','LICENSE.txt','USE-POLICY.md','launcher-source.cs','开始使用.txt','Uninstall-CCC.ps1','Uninstall-CCC.cmd')
     $required=@('CCC.exe','app/CCC.pyw','app/runtime/python.exe','app/runtime/pythonw.exe','app/ccc/uninstall_integrations.py','Uninstall-CCC.ps1','Uninstall-CCC.cmd')
     $owned=@{}; $dirs=@{}; $retained=@{}

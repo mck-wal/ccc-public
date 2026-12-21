@@ -12,6 +12,18 @@ def main():
     from ccc import ui, shell, rpc, quota, sessions
     from ccc.engine import Engine
     from ccc.store import Store
+    from ccc import __version__, update_install
+    from ccc.update_controller import Controller
+    install_root = Path(__file__).resolve().parent.parent
+    plan_flag = "--ccc-update-plan"
+    plan_arg = None
+    if plan_flag in sys.argv:
+        at = sys.argv.index(plan_flag)
+        if sys.argv.count(plan_flag) != 1 or at + 2 != len(sys.argv) or "--background-upgrade" not in sys.argv:
+            return
+        plan_arg = sys.argv[at + 1]
+    elif update_install.update_in_progress():
+        return
     k=ctypes.WinDLL("kernel32",use_last_error=True)
     k.CreateMutexW.argtypes=[w.LPVOID,w.BOOL,w.LPCWSTR]
     k.CreateMutexW.restype=w.HANDLE
@@ -28,6 +40,10 @@ def main():
     if exists:
         if "--tray" not in sys.argv:
             k.SetEvent(display)
+        return
+    if not plan_arg and update_install.update_in_progress():
+        k.CloseHandle(display)
+        k.CloseHandle(guard)
         return
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -51,6 +67,8 @@ def main():
     root.withdraw()
     root.title("Codex Control Center")
     closing=False
+    install_plan = None
+    installer = None
     def show():
         if not closing:
             root.deiconify()
@@ -69,6 +87,12 @@ def main():
             messagebox.showinfo("任务执行中","正在提交或跟踪任务，退出可能中断本轮执行。请等待本轮结束后再退出。",parent=root)
             return
         closing=True
+        root.withdraw()
+        wait_shutdown()
+    def close_for_update(plan, helper):
+        nonlocal closing, install_plan, installer
+        install_plan, installer = plan, helper  # Retain a reference to the helper until exit.
+        closing = True
         root.withdraw()
         wait_shutdown()
     def check_display():
@@ -90,7 +114,16 @@ def main():
                     db.log("重置雷达通知未显示，请查看重置雷达")
             root.after(450,check_display)
     tray=shell.Tray(root,show,quit_app)
-    tray.quick_menu=ui.build(root,db,engine.wake,shell.get_startup,shell.set_startup,quit_app,tray.set_tip,radar=radar)
+    updater = None
+    update_notice = ""
+    if update_install.portable_install(install_root, __version__):
+        updater = Controller(install_root, root, engine, db, close_for_update)
+        if not plan_arg:
+            result = update_install.read_install_result(install_root)
+            if result and result.get("state") in {"rolled_back", "failed"}:
+                update_notice = "上次更新未完成，当前仍是原版本"
+    tray.quick_menu=ui.build(root,db,engine.wake,shell.get_startup,shell.set_startup,quit_app,
+                             tray.set_tip,radar=radar,updater=updater,update_notice=update_notice)
     tray_ok=tray.start()
     root.protocol("WM_DELETE_WINDOW",root.withdraw if tray_ok else quit_app)
     if not tray_ok and "--background-upgrade" in sys.argv:
@@ -104,7 +137,8 @@ def main():
         show()
     else:
         root.withdraw()
-    from ccc import __version__
+    if plan_arg:
+        update_install.await_startup_commit(plan_arg, install_root, __version__)
     worker.start()
     db.log("CCC "+__version__+" · 后台已启动")
     check_display()
@@ -116,7 +150,13 @@ def main():
         if not worker.is_alive():
             db.close()
         k.CloseHandle(display)
-        k.CloseHandle(guard)
+        if install_plan is not None and not worker.is_alive():
+            try:
+                update_install.authorize_exit(install_plan)
+            finally:
+                k.CloseHandle(guard)
+        else:
+            k.CloseHandle(guard)
 
 if __name__=="__main__":
     try:

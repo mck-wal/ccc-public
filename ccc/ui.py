@@ -100,7 +100,7 @@ def _responsive_toolbar(container, controls):
     for widget,_pad,_expand in controls:
         widget.bind("<Configure>",schedule,add="+")
     schedule()
-def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None,*,radar=None):
+def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None,*,radar=None,updater=None,update_notice=""):
     from .overview import summary
     from .hover_help import HoverHelp
     from .wheel_guard import install as install_wheel_guard, register_scroll_area
@@ -151,7 +151,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     usage,projects,contexts,following=[tabs.subpage(more,n) for n in ("统计与导出","项目","上下文","跟踪")]
     settings_page,template,wrap=[tabs.subpage(settings_group,n) for n in ("常规","继续原会话的提示词","低额度收尾提醒")]
     from . import release_update_ui
-    release_update_ui.build(tabs.subpage(settings_group,"关于与更新"))
+    release_update_ui.build(tabs.subpage(settings_group,"关于与更新"),updater=updater,update_notice=update_notice)
     settings_view=tk.Canvas(settings_page,bg=PANEL,highlightthickness=0,bd=0)
     settings_scroll=ttk.Scrollbar(settings_page,orient="vertical",command=settings_view.yview)
     settings_page.rowconfigure(0,weight=1)
