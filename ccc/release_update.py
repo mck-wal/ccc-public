@@ -8,6 +8,7 @@ import socket
 import ssl
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from .update_transport import with_windows_fallback
 
 RELEASES = "https://github.com/mck-wal/ccc-public/releases"
 MANIFEST_URL = "https://raw.githubusercontent.com/mck-wal/ccc-public/main/update/stable-win-x64.json"
@@ -198,6 +199,9 @@ def _reason(exc):
         return "连接超时"
     if isinstance(cause, ssl.SSLCertVerificationError):
         return "HTTPS 证书校验失败"
+    if isinstance(cause, (ssl.SSLEOFError, ssl.SSLZeroReturnError, RemoteDisconnected, ConnectionResetError)) or (
+            isinstance(cause, ssl.SSLError) and getattr(cause, "reason", "") == "UNEXPECTED_EOF_WHILE_READING"):
+        return "HTTPS 连接被提前关闭，未取得版本信息"
     if isinstance(cause, ssl.SSLError):
         return "TLS 连接失败"
     if isinstance(cause, socket.gaierror):
@@ -209,7 +213,7 @@ def check_release(current, *, opener=None):
     """Opt-in, bounded official metadata GETs; no accounts, mirrors or package download."""
     _parts(current)
     if opener is None:
-        opener = build_opener(_NoRedirect()).open
+        opener = with_windows_fallback(build_opener(_NoRedirect()).open)
     try:
         return _manifest(current, opener)
     except _CHECK_ERRORS as exc:
@@ -229,4 +233,4 @@ def check_release(current, *, opener=None):
             web_error = _reason(exc)
             if isinstance(exc, HTTPError):
                 exc.close()
-            raise UpdateUnavailable(f"更新清单：{manifest_error}；官方发行页：{web_error}。请稍后重试或打开发行页。") from exc
+            raise UpdateUnavailable(f"更新清单：{manifest_error}；官方发行页：{web_error}。本次未确认最新版本；请稍后重试或打开发行页。") from exc

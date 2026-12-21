@@ -155,7 +155,7 @@ def _open_package(opener, update):
 def download_verified_release(release, directory, *, opener=None, progress=None):
     """Return an authenticated local ZIP in a unique staging folder or fail without installing."""
     if opener is None:
-        opener = build_opener(release_update._NoRedirect()).open
+        opener = release_update.with_windows_fallback(build_opener(release_update._NoRedirect()).open)
     signed = _verify_manifest(release, opener)
     folder = None
     part = None

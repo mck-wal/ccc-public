@@ -3,6 +3,53 @@ import tkinter as tk
 from tkinter import ttk
 
 
+class _BandBackedFrame(tk.Frame):
+    """An ordinary geometry parent with a solid, bounded-size paint surface.
+
+    Tk 9.0.0-.4 tkFrame.c: DisplayFrame returns before allocating a pixmap
+    when -background is empty. A set of opaque 384px background bands fills
+    all gaps (including padding), avoiding any dependency on transparency or
+    the Windows compositor. Placed bands do not contribute to requested size.
+    """
+    _band_height=384
+
+    def __init__(self, master, color, **options):
+        super().__init__(master, background="", **options)
+        self._band_color=color
+        self._bands=[]
+        self.bind("<Configure>",self._tile,add="+")
+
+    def winfo_children(self):
+        # Rendering the session list clears its data widgets. Decoration belongs
+        # to the host and must not change counts, be recycled, or be destroyed.
+        return [w for w in super().winfo_children() if not getattr(w,"_ccc_bg_band",False)]
+
+    def _tile(self,event):
+        count=(max(1,event.height)+self._band_height-1)//self._band_height
+        while len(self._bands)<count:
+            i=len(self._bands)
+            tile=tk.Frame(self,background=self._band_color,borderwidth=0,
+                          highlightthickness=0,takefocus=0)
+            tile._ccc_bg_band=True
+            tile.place(x=0,y=i*self._band_height,relwidth=1,height=self._band_height)
+            tile.lower()
+            self._bands.append(tile)
+        while len(self._bands)>count:
+            self._bands.pop().destroy()
+
+
+def dashboard_body(master, color, **options):
+    # The 9.0.5 upstream fix restores viewport-efficient drawing for ordinary
+    # frames. Avoid complicating those runtimes, Tk 8.6, or non-Windows ports.
+    interp=master.tk
+    version=interp.call("package","present","Tk")
+    if (interp.call("tk","windowingsystem")=="win32"
+            and int(interp.call("package","vcompare",version,"9.0.0"))>=0
+            and int(interp.call("package","vcompare",version,"9.0.5"))<0):
+        return _BandBackedFrame(master,color,**options)
+    return tk.Frame(master,bg=color,**options)
+
+
 def _listen_for_structure(canvas):
     """One dispatcher per toplevel. An off-screen canvas item can shrink without
     receiving Configure: child Map/Unmap still notifies its owning viewport."""
@@ -43,6 +90,10 @@ class FrameViewport:
         bar.grid(row=row,column=col,sticky="ns")
         bar.grid_remove()
         canvas.configure(yscrollcommand=bar.set,confine=True,yscrollincrement=0)
+        # A thumb drag emits a stream of absolute positions. Present only its
+        # newest pending position; otherwise moving the long native child frame
+        # repaints obsolete intermediate positions before reaching the mouse.
+        bar.configure(command=self._scrollbar_command)
         canvas.bind("<Configure>",self._resized,add="+")
         body.bind("<Configure>",self._reflow,add="+")
         body._ccc_viewport_body=self
@@ -130,9 +181,28 @@ class FrameViewport:
             self._target=self.canvas.canvasy(0)+self._subpixel
         # Clamp each intent so a rapid reversal at either edge feels immediate.
         limit=max(0,self.height-self._viewport_height)
-        self._target=min(limit,max(0,self._target+units*16))
+        self._queue_position(min(limit,max(0,self._target+units*16)))
+
+    def _queue_position(self, pixel):
+        self._target=pixel
         if self._scroll_pending is None:
             self._scroll_pending=self.canvas.after_idle(self._flush_scroll)
+
+    def _scrollbar_command(self, action, *args):
+        if action == "moveto" and self.visible:
+            limit=max(0,self.height-self._viewport_height)
+            # Absolute drag supersedes a queued wheel movement. A wheel event
+            # arriving next starts from *this* target, not the last old frame.
+            self._subpixel=0.0
+            self._queue_position(min(limit,max(0,float(args[0])*self.height)))
+            return
+        # Native arrows, page and keyboard actions keep Tk's original units.
+        # Apply a preceding drag before moving relative to it.
+        if self._scroll_pending is not None:
+            self.canvas.after_cancel(self._scroll_pending)
+            self._flush_scroll()
+        self._subpixel=0.0
+        self.canvas.yview(action,*args)
 
     def _flush_scroll(self):
         self._scroll_pending=None

@@ -28,6 +28,8 @@ def main():
     p.add_argument("base", type=Path)
     p.add_argument("sha256", help="Known SHA-256 of the prior ZIP release")
     p.add_argument("destination", type=Path)
+    p.add_argument("--tk-archive", type=Path,
+                   help="Verified Python.org 3.14.11 AMD64 ZIP with upstream Tcl/Tk 9.0.5")
     args = p.parse_args()
     root = Path(__file__).resolve().parents[1]
     checksum = args.sha256.lower()
@@ -67,6 +69,23 @@ def main():
                     value += ("\r\n\r\n卸载：先退出 CCC，再双击 Uninstall-CCC.cmd。"
                               "默认保留历史；如需同时清除本用户的 CCC 数据，请在预览后单独确认。\r\n").encode("utf-8")
             payload[name] = value
+    if args.tk_archive is not None:
+        # Official Windows release manifest for CPython 3.14.11, pinned by
+        # SHA-256. Only swap the same-ABI Tcl/Tk matched pair, not the Python,
+        # OpenSSL, SQLite or private data. Tcl/Tk 9 embeds its library scripts.
+        official = "3cc72b5a42e613a1927f9fcf8c595760164fb488ec86db37bda4d6c6f0e75d6e"
+        if digest(args.tk_archive.read_bytes()) != official:
+            p.error("Official Python 3.14.11 x64 Tcl/Tk input mismatch")
+        pair = ("DLLs/tcl90.dll", "DLLs/tcl9tk90.dll")
+        with ZipFile(args.tk_archive) as newer:
+            for source in pair:
+                target = "app/runtime/" + source
+                if target not in payload or newer.namelist().count(source) != 1:
+                    p.error(f"Expected Tcl/Tk runtime member {source} missing")
+                data = newer.read(source)
+                if not data.startswith(b"MZ"):
+                    p.error(f"Official runtime member is not a Windows DLL: {source}")
+                payload[target] = data
     indexed = subprocess.check_output(["git", "ls-files", "-z", "--", "CCC.pyw", "ccc", "assets/ccc.ico"], cwd=root)
     app_files = {x for x in indexed.decode("utf-8").split("\x00") if x}
     app_files.add("ccc/uninstall_integrations.py")

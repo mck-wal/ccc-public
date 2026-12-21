@@ -33,6 +33,7 @@ from . import token_pricing as pricing
 from .account_loader import AccountLoader
 from .usage_page_state import load_into_queue, normalise_parents as _normalise_parents
 from .account_stats import account_label, select_usage, stats_ranking
+from .scroll_viewport import FrameViewport, dashboard_body
 
 
 BG = "#0e1114"
@@ -545,12 +546,11 @@ class _CardsPage:
     def _build(self):
         self.scroll = tk.Canvas(self.page, bg=BG, highlightthickness=0, bd=0)
         scrollbar = ttk.Scrollbar(self.page, orient="vertical", command=self.scroll.yview)
-        from .scroll_viewport import FrameViewport
         self.page.grid_propagate(False)
         self.page.grid_rowconfigure(0,weight=1)
         self.page.grid_columnconfigure(0,weight=1)
         self.scroll.grid(row=0,column=0,sticky="nsew")
-        self.content = tk.Frame(self.scroll, bg=BG)
+        self.content = dashboard_body(self.scroll, BG)
         self.form_view=FrameViewport(self.scroll,self.content,scrollbar)
         self.scroll.bind("<Configure>",lambda _e:self._schedule_daily_hover_refresh(),add="+")
         self._wheel_scope = self.page.winfo_toplevel()
@@ -1263,7 +1263,7 @@ class _CardsPage:
                  font=typefont("section"), anchor="w").pack(side="left")
         tk.Label(heading, textvariable=self.list_meta_var, bg=BG, fg=MUTED,
                  font=typefont("caption"), anchor="e").pack(side="right")
-        self.cards_frame = tk.Frame(self.content, bg=BG)
+        self.cards_frame = dashboard_body(self.content, BG)
         self.cards_frame.pack(fill="x", padx=16)
         self.status = tk.Label(self.content, textvariable=self.status_var,
                                bg=BG, fg=MUTED, font=typefont("caption"), anchor="w")
@@ -2317,7 +2317,7 @@ class _CardsPage:
                          font=typefont("caption"),anchor="w").pack(fill="x",pady=(1,0))
 
         self._cache_bar(box, session)
-        detail = tk.Frame(box, bg=CARD)
+        detail = dashboard_body(box, CARD)
         key = session["key"]
         toggle = tk.Button(
             box, text="▾ 轮次详情" if key in self.open_details else "▸ 轮次详情",
