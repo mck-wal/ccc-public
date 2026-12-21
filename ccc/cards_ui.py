@@ -33,7 +33,9 @@ from . import token_pricing as pricing
 from .account_loader import AccountLoader
 from .usage_page_state import load_into_queue, normalise_parents as _normalise_parents
 from .account_stats import account_label, select_usage, stats_ranking
-from .scroll_viewport import FrameViewport, dashboard_body
+from .usage_viewport import UsageCanvas, UsageViewport
+from .new_usage_scene import UsageSessionScene
+from .usage_overview_scene import UsageOverviewScene
 
 
 BG = "#0e1114"
@@ -516,7 +518,6 @@ class _CardsPage:
         self._suspend_filters = False
         self._card_render_generation = 0
         self._scroll_restore_after = None
-        self.load_more_button = None
 
         self.range_var = tk.StringVar(master=self.page, value="近 30 天")
         self.model_var = tk.StringVar(master=self.page, value="全部模型")
@@ -544,30 +545,112 @@ class _CardsPage:
         self._build_load_state()
 
     def _build(self):
-        self.scroll = tk.Canvas(self.page, bg=BG, highlightthickness=0, bd=0)
-        scrollbar = ttk.Scrollbar(self.page, orient="vertical", command=self.scroll.yview)
         self.page.grid_propagate(False)
-        self.page.grid_rowconfigure(0,weight=1)
-        self.page.grid_columnconfigure(0,weight=1)
-        self.scroll.grid(row=0,column=0,sticky="nsew")
-        self.content = dashboard_body(self.scroll, BG)
-        self.form_view=FrameViewport(self.scroll,self.content,scrollbar)
-        self.scroll.bind("<Configure>",lambda _e:self._schedule_daily_hover_refresh(),add="+")
-        self._wheel_scope = self.page.winfo_toplevel()
-        for sequence, callback in (("<MouseWheel>", self._mousewheel),
-                                   ("<Button-4>", self._mousewheel_linux),
-                                   ("<Button-5>", self._mousewheel_linux)):
-            self._wheel_bindings.append((sequence, self._wheel_scope.bind(sequence, callback, add="+")))
-
-        self._build_heading()
+        self.page.columnconfigure(0,weight=1)
+        self.page.rowconfigure(1,weight=1)
+        rail=tk.Frame(self.page,bg=BG)
+        rail.grid(row=0,column=0,sticky="ew",columnspan=2)
+        nav=tk.Frame(rail,bg=BG)
+        nav.pack(fill="x",padx=12,pady=(6,3))
+        tk.Label(nav,text="用量统计",bg=BG,fg=FG,font=typefont("section")).pack(side="left",padx=(0,10))
+        for title,which in (("阅读概览","report"),("筛选条件","filters"),("指标明细","metrics"),("交互图表","daily")):
+            ttk.Button(nav,text=title,command=lambda item=which:self._open_tools(item)).pack(side="left",padx=(0,5))
+        self._help_button(nav,"统计范围","本机记录到的成功、失败和中断轮次都会纳入。API 参考估算不等于实际扣费。",BG).pack(side="right")
+        self.controls=tk.Frame(rail,bg=BG)
+        self.controls.pack(fill="x")
+        self._report_filters_open=True
+        self.content=self.controls
         self._build_filters()
         self._build_account_filter()
-        self._build_summary()
-        self._build_machine_ranking()
         self._build_secondary_filters()
+
+        self.scroll=UsageCanvas(self.page,bg=BG,bd=0,highlightthickness=0,takefocus=True)
+        self.scroll.grid(row=1,column=0,sticky="nsew")
+        self.status=tk.Label(self.page,textvariable=self.status_var,bg=BG,fg=MUTED,
+                             font=typefont("caption"),anchor="w",padx=12,pady=2)
+        self.status.grid(row=2,column=0,columnspan=2,sticky="ew")
+        scrollbar=ttk.Scrollbar(self.page,orient="vertical")
+        scrollbar.grid(row=1,column=1,sticky="ns")
+        self._tools_view="report"
+        self._tool_views={}
+        for name in ("metrics","daily","rank"):
+            self._tool_views[name]=tk.Frame(self.page,bg=BG)
+        self.content=self._tool_views["metrics"]
+        self._build_summary()
         self._build_quota_cards()
+        self.content=self._tool_views["daily"]
         self._build_charts()
-        self._build_sessions()
+        self.content=self._tool_views["rank"]
+        self._build_machine_ranking()
+        self.machine_ranking.pack(fill="both",expand=True)
+        self.content=self.controls
+        self._drawn_sessions=[]
+        self._scene_dirty=False
+        self.session_scene=UsageSessionScene(self.scroll,self._session_action)
+        self.overview_scene=UsageOverviewScene(self.scroll,self)
+        self.form_view=UsageViewport(self.scroll,scrollbar,self.overview_scene,self.session_scene)
+        self.session_scene.set_data(())
+        self._wheel_scope=self.page.winfo_toplevel()
+        for sequence,callback in (("<MouseWheel>",self._mousewheel),("<Button-4>",self._mousewheel_linux),
+                                   ("<Button-5>",self._mousewheel_linux)):
+            self._wheel_bindings.append((sequence,self._wheel_scope.bind(sequence,callback,add="+")))
+
+    def _open_tools(self,name):
+        if name=="filters":
+            if self.controls.winfo_manager():
+                self.controls.pack_forget()
+            else:
+                self.controls.pack(fill="x")
+            if self._tools_view=="report":
+                self._report_filters_open=bool(self.controls.winfo_manager())
+            return
+        # Chart tools need their own vertical room on small, scaled displays.
+        # Keep filters reachable without touching their state or selection.
+        if name!="report":
+            self.controls.pack_forget()
+        elif self._report_filters_open and not self.controls.winfo_manager():
+            self.controls.pack(fill="x")
+        for widget in self._tool_views.values():
+            widget.grid_remove()
+        if name in self._tool_views:
+            self.scroll.grid_remove()
+            self.form_view.bar.grid_remove()
+            self._tool_views[name].grid(row=1,column=0,columnspan=2,sticky="nsew")
+            self._tool_views[name].lift()
+        self._tools_view=name
+        self._machine_ranking_open=(name=="rank")
+        self.machine_ranking_button.configure(text="返回用量概览" if name=="rank" else "本机总榜")
+        if name=="report":
+            self.scroll.grid()
+            self.form_view.bar.grid()
+            self.form_view.invalidate()
+
+    def _sync_scene(self):
+        self._scene_dirty=False
+        self.session_scene.set_data(self._drawn_sessions,self.open_details,self.detail_limits,
+                    price_for=self._price_for_conversation,merge_children=self.agent_var.get()=="合并子代理",
+                    remaining=max(0,len(self.sessions)-len(self._drawn_sessions)))
+
+    def _session_action(self,action,key,payload):
+        if action=="copy":
+            self.page.clipboard_clear();self.page.clipboard_append(str(payload));return
+        if action=="exact":
+            messagebox.showinfo("精确用量",str(payload),parent=self.page);return
+        if action=="price":
+            from .price_details_ui import open_price_details
+            scope,report=payload
+            open_price_details(self.page,report,scope);return
+        if action=="more-sessions":
+            self._load_more();return
+        anchor=self.form_view.capture_anchor()
+        if action=="toggle":
+            if key in self.open_details:self.open_details.remove(key)
+            else:self.open_details.add(key)
+        elif action=="more-turns":
+            self.detail_limits[key]=self.detail_limits.get(key,DETAIL_PAGE_SIZE)+DETAIL_PAGE_SIZE
+        else:return
+        self._sync_scene()
+        self.form_view.refresh(anchor=anchor)
 
     def _help_button(self, owner, title, body, background):
         from .hover_help import help_badge
@@ -940,129 +1023,76 @@ class _CardsPage:
             self._render_machine_ranking()
 
     def _toggle_machine_ranking(self):
-        self._machine_ranking_open = not self._machine_ranking_open
         if self._machine_ranking_open:
-            self.machine_ranking_button.configure(text="收起本机总榜")
-            self._render_machine_ranking()
-            self.machine_ranking.pack(fill="x", padx=16, pady=(0, 8),
-                                      before=self.filter_second)
+            self._open_tools("report")
         else:
-            self.machine_ranking_button.configure(text="本机总榜")
-            self.machine_ranking.pack_forget()
+            self._render_machine_ranking()
+            self._open_tools("rank")
 
     def _page_machine_ranking(self, step):
         self._machine_ranking_page += step
         self._render_machine_ranking()
 
-    def _rank_line(self, parent, rank, title, subtitle, amount, share, *, current=False):
-        bg = PANEL if current else CARD
-        row = tk.Frame(parent, bg=bg, highlightbackground=BORDER, highlightthickness=1)
-        row.pack(fill="x", padx=12, pady=(0, 4))
-        accent = GREEN if current else BLUE
-        rank_label = tk.Label(row, text=rank, bg=bg, fg=accent, width=4,
-                              font=typefont("label"), anchor="n")
-        rank_label.grid(row=0, column=0, rowspan=2, sticky="ns", pady=6)
-        title_label = tk.Label(row, text=title, bg=bg, fg=FG, justify="left",
-                               font=typefont("label"), anchor="w")
-        title_label.grid(row=0, column=1, sticky="ew", pady=(6, 0))
-        sub_label = tk.Label(row, text=subtitle, bg=bg, fg=MUTED, justify="left",
-                             font=typefont("caption"), anchor="w")
-        sub_label.grid(row=1, column=1, sticky="ew", pady=(0, 6))
-        metric = tk.Label(row, text=f"{_format_count(amount)} Token",
-                          bg=bg, fg=FG, font=typefont("label"), anchor="e")
-        metric.grid(row=0, column=2, sticky="e", padx=8, pady=(6, 0))
-        _bind_exact_tokens(metric, self.page, lambda: [(title, amount)])
-        tk.Label(row, text=f"{share:.1%} 本机份额", bg=bg, fg=MUTED,
-                 font=typefont("caption"), anchor="e").grid(row=1, column=2, sticky="e", padx=8, pady=(0, 6))
-        row.grid_columnconfigure(1, weight=1)
-
-        def wrap(event):
-            space = max(80, event.width - metric.winfo_reqwidth() - rank_label.winfo_reqwidth() - 24)
-            for label in (title_label, sub_label):
-                if int(label.cget("wraplength")) != space:
-                    label.configure(wraplength=space)
-
-        row.bind("<Configure>", wrap)
-        track = tk.Canvas(row, height=3, width=1, bg=TRACK, bd=0, highlightthickness=0)
-        track.grid(row=2, column=0, columnspan=3, sticky="ew")
-
-        def measure(event):
-            track.delete("share")
-            if share > 0:
-                track.create_rectangle(0, 0, max(1, event.width * share), 3,
-                                       fill=accent, outline="", tags="share")
-
-        track.bind("<Configure>", measure)
-
     def _render_machine_ranking(self):
-        merge = self.agent_var.get() == "合并子代理"
-        key = (id(self.all_rows), id(self.parents), self.current_account, merge)
-        if key != self._machine_ranking_key:
-            self._machine_ranking_cache = _machine_rankings(
-                self.all_rows, self.parents, self.current_account, merge_children=merge
-            )
-            self._machine_ranking_key = key
-        sessions, accounts, unattributed, current_rank, overall = self._machine_ranking_cache
-
-        for widget in self.machine_ranking.winfo_children():
-            widget.destroy()
-        panel = self.machine_ranking
-        tk.Label(panel, text="本机 Token 总榜 · 全部历史", bg=CARD, fg=FG,
-                 font=(FONT, 11, "bold"), anchor="w").pack(fill="x", padx=12, pady=(8, 2))
-        group = "合并子代理" if merge else "子代理独立"
-        line = f"{len(sessions):,} 个会话  ·  {_format_count(overall)} Token  ·  {group}"
-        total_label = tk.Label(panel, text=line, bg=CARD, fg=BLUE, font=typefont("caption"), anchor="w")
-        total_label.pack(fill="x", padx=12)
-        _bind_exact_tokens(total_label, self.page, lambda: [("本机 Token 总量", overall)])
-        tk.Label(panel, text="统计不受筛选影响，包含全部账号及未归属记录。双击 Token 可查看精确数。",
-                 bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w",
-                 wraplength=360, justify="left").pack(fill="x", padx=12, pady=(1, 8))
-
-        if not sessions:
-            tk.Label(panel, text="暂无本机会话计量记录",
-                     bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w").pack(fill="x", padx=12, pady=(0, 8))
-            return
-
-        pages = max(1, (len(sessions) + RANK_PAGE_SIZE - 1) // RANK_PAGE_SIZE)
-        self._machine_ranking_page = min(pages - 1, max(0, self._machine_ranking_page))
-        start = self._machine_ranking_page * RANK_PAGE_SIZE
-        end = min(len(sessions), start + RANK_PAGE_SIZE)
-        tk.Label(panel, text=f"会话排名  ·  {start + 1:,}–{end:,} / {len(sessions):,}",
-                 bg=CARD, fg=FG, font=typefont("label"), anchor="w").pack(fill="x", padx=12, pady=(0, 3))
-        for index, session in enumerate(sessions[start:end], start + 1):
-            short = f"…{session['short_id']}"
-            identity = "" if session["title"].endswith(short) else f"{short}  ·  "
-            subtitle = (
-                f"{identity}{session['account_label']}  ·  {session['rounds']:,} 轮  ·  "
-                f"{_stamp(session['latest_ts'])}"
-            )
-            self._rank_line(panel, index, session["title"], subtitle, session["total"], session["share"])
-        if pages > 1:
-            nav = tk.Frame(panel, bg=CARD)
-            nav.pack(fill="x", padx=12, pady=(1, 6))
-            for label, step, enabled in (
-                ("上一页", -1, self._machine_ranking_page > 0),
-                ("下一页", 1, self._machine_ranking_page + 1 < pages),
-            ):
-                tk.Button(nav, text=label, command=lambda change=step: self._page_machine_ranking(change),
-                          state="normal" if enabled else "disabled", bg=TRACK, fg=FG,
-                          activebackground=BORDER, activeforeground=FG, relief="flat",
-                          padx=9, font=typefont("caption")).pack(side="left", padx=(0, 5))
-
-        tk.Label(panel, text="已归属账号排名", bg=CARD, fg=FG,
-                 font=typefont("section"), anchor="w").pack(fill="x", padx=12, pady=(7, 3))
-        if not current_rank:
-            info = "当前账号没有本机用量记录" if self.current_account else "当前账号无法确认，不将未归属记录算作当前账号"
-            tk.Label(panel, text=info, bg=CARD, fg=MUTED, font=typefont("caption"),
-                     anchor="w").pack(fill="x", padx=12, pady=(0, 4))
-        for index, account in enumerate(accounts, 1):
-            self._rank_line(panel, index, account["account_label"], f"{account['turns']:,} 轮",
-                            account["total"], account["share"], current=index == current_rank)
+        merge=self.agent_var.get()=="合并子代理"
+        key=(id(self.all_rows),id(self.parents),self.current_account,merge)
+        if key!=self._machine_ranking_key:
+            self._machine_ranking_cache=_machine_rankings(self.all_rows,self.parents,self.current_account,merge_children=merge)
+            self._machine_ranking_key=key
+        sessions,accounts,unattributed,current,overall=self._machine_ranking_cache
+        panel=self.machine_ranking
+        for child in panel.winfo_children():
+            child.destroy()
+        tk.Label(panel,text="本机 Token 总榜 · 全部历史",bg=CARD,fg=FG,
+                 font=typefont("section"),anchor="w").pack(fill="x",padx=12,pady=(7,2))
+        total=tk.Label(panel,text=f"{len(sessions):,} 个会话 · {_format_count(overall)} Token",
+                       bg=CARD,fg=BLUE,font=typefont("label"),anchor="w")
+        total.pack(fill="x",padx=12)
+        _bind_exact_tokens(total,self.page,lambda:[("本机 Token 总量",overall)])
+        tk.Label(panel,text="总榜不受日期或账号筛选影响。双击一行查看准确用量。",
+                 bg=CARD,fg=MUTED,anchor="w",font=typefont("caption")).pack(fill="x",padx=12,pady=(2,6))
+        book=ttk.Notebook(panel)
+        book.pack(fill="both",expand=True,padx=10,pady=(0,8))
+        def table(title,entries):
+            child=ttk.Frame(book)
+            book.add(child,text=title)
+            cols=("rank","name","amount","share","context")
+            tree=ttk.Treeview(child,columns=cols,show="headings",selectmode="browse",height=5)
+            for col,label,width,stretch in zip(cols,("排名","名称","Token","占比","统计范围"),
+                                              (42,230,85,60,140),(False,True,False,False,True)):
+                tree.heading(col,text=label)
+                tree.column(col,width=width,minwidth=28,stretch=stretch,anchor="w")
+            sb=ttk.Scrollbar(child,orient="vertical",command=tree.yview)
+            sb.pack(side="right",fill="y")
+            tree.configure(yscrollcommand=sb.set)
+            tree.pack(fill="both",expand=True)
+            native={}
+            for rank,name,n,share,info in entries:
+                rid=tree.insert("", "end", values=(rank,name,_format_count(n),f"{share:.1%}",info))
+                native[rid]=name,n,info
+            def reveal(event):
+                item=tree.identify_row(event.y) if event.type==tk.EventType.ButtonPress else tree.focus()
+                if item in native:
+                    name,n,info=native[item]
+                    messagebox.showinfo("精确用量",f"{name}\n{exact(n)} Token\n{info}",parent=self.page)
+            tree.bind("<Double-Button-1>",reveal)
+            tree.bind("<Return>",reveal)
+        pages=max(1,(len(sessions)+RANK_PAGE_SIZE-1)//RANK_PAGE_SIZE)
+        self._machine_ranking_page=max(0,min(pages-1,self._machine_ranking_page))
+        start=self._machine_ranking_page*RANK_PAGE_SIZE
+        table("会话排名",[(i,s["title"],s["total"],s["share"],f'{s["account_label"]} · {s["rounds"]} 轮 · {_stamp(s["latest_ts"])}')
+                         for i,s in enumerate(sessions[start:start+RANK_PAGE_SIZE],start+1)])
+        account_rows=[(i,s["account_label"],s["total"],s["share"],f'{s["turns"]} 轮')
+                      for i,s in enumerate(accounts,1)]
         if unattributed:
-            self._rank_line(panel, "—", "未归属", f"{unattributed['turns']:,} 轮 · 计入本机总额，不参与账号排名",
-                            unattributed["total"], unattributed["share"])
-        tk.Frame(panel, bg=CARD, height=4).pack()
-
+            account_rows.append(("—","未归属",unattributed["total"],unattributed["share"],"计入总量，不参与账号排名"))
+        table("账号排名",account_rows)
+        if pages>1:
+            nav=ttk.Frame(panel);nav.pack(fill="x")
+            for title,delta,enabled in (("上一页",-1,start>0),("下一页",1,self._machine_ranking_page+1<pages)):
+                ttk.Button(nav,text=title,state="normal" if enabled else "disabled",
+                           command=lambda d=delta:self._page_machine_ranking(d)).pack(side="left")
+            ttk.Label(nav,text=f"会话第 {self._machine_ranking_page+1} / {pages} 页").pack(side="left")
     def _build_secondary_filters(self):
         second = tk.Frame(self.content, bg=BG)
         second.pack(fill="x", padx=16, pady=(0, 8))
@@ -1124,10 +1154,10 @@ class _CardsPage:
         widget.bind("<Configure>", changed)
 
     def _build_charts(self):
-        charts = tk.Frame(self.content, bg=BG)
-        charts.pack(fill="x", padx=16, pady=(0, 10))
-        daily_card = tk.Frame(charts, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        daily_card.pack(fill="x", pady=(0, 8))
+        self.chart_book=charts=ttk.Notebook(self.content)
+        charts.pack(fill="both",expand=True,padx=10,pady=(2,8))
+        daily_card=tk.Frame(charts,bg=CARD,highlightbackground=BORDER,highlightthickness=1)
+        charts.add(daily_card,text="每日用量")
         daily_heading = tk.Frame(daily_card, bg=CARD)
         daily_heading.pack(fill="x", padx=10, pady=(8, 0))
         tk.Label(daily_heading, text="每日 Token 用量", bg=CARD, fg=FG,
@@ -1141,7 +1171,7 @@ class _CardsPage:
         self.daily_legend.pack(fill="x", padx=10, pady=(5, 4))
         self._redraw_on_resize(self.daily_legend, self._render_daily_legend, width_only=True)
         daily_plot = tk.Frame(daily_card, bg=CARD)
-        daily_plot.pack(fill="x", padx=7)
+
         self.daily_axis = tk.Canvas(daily_plot, bg=CARD, width=1, height=270,
                                     highlightthickness=0, bd=0)
         self.daily_axis.pack(side="left", fill="y")
@@ -1149,7 +1179,8 @@ class _CardsPage:
                                      highlightthickness=0, bd=0, cursor="hand2")
         self.daily_canvas.pack(side="left", fill="both", expand=True)
         daily_controls = tk.Frame(daily_card, bg=CARD)
-        daily_controls.pack(fill="x", padx=10, pady=(0, 7))
+        daily_controls.pack(side="bottom",fill="x",padx=10,pady=(0,7))
+        daily_plot.pack(fill="both",expand=True,padx=7)
         self.daily_latest_button = ttk.Button(
             daily_controls, text="回到最新", command=self._daily_jump_latest)
         self.daily_latest_button.pack(side="right", padx=(7, 0))
@@ -1168,7 +1199,7 @@ class _CardsPage:
 
         composition = tk.Frame(charts, bg=CARD, highlightbackground=BORDER,
                                highlightthickness=1)
-        composition.pack(fill="x", pady=(0, 8))
+        charts.add(composition,text="Token 构成")
         composition_heading = tk.Frame(composition, bg=CARD)
         composition_heading.pack(fill="x", padx=10, pady=(7, 1))
         tk.Label(composition_heading, text="Token 类型构成", bg=CARD, fg=FG,
@@ -1183,7 +1214,7 @@ class _CardsPage:
         self._build_composition_amounts(composition)
 
         model_card = tk.Frame(charts, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        model_card.pack(fill="x", pady=(0, 8))
+        charts.add(model_card,text="模型排名")
         model_heading = tk.Frame(model_card, bg=CARD)
         model_heading.pack(fill="x", padx=10, pady=(8, 0))
         tk.Label(model_heading, text="模型消耗排名", bg=CARD, fg=FG,
@@ -1256,20 +1287,8 @@ class _CardsPage:
             value.bind("<Configure>", layout, add="+")
         layout()
 
-    def _build_sessions(self):
-        heading = tk.Frame(self.content, bg=BG)
-        heading.pack(fill="x", padx=16, pady=(0, 6))
-        tk.Label(heading, text="会话明细", bg=BG, fg=FG,
-                 font=typefont("section"), anchor="w").pack(side="left")
-        tk.Label(heading, textvariable=self.list_meta_var, bg=BG, fg=MUTED,
-                 font=typefont("caption"), anchor="e").pack(side="right")
-        self.cards_frame = dashboard_body(self.content, BG)
-        self.cards_frame.pack(fill="x", padx=16)
-        self.status = tk.Label(self.content, textvariable=self.status_var,
-                               bg=BG, fg=MUTED, font=typefont("caption"), anchor="w")
-        self.status.pack(fill="x", padx=17, pady=(7, 12))
-
     def _update_scrollregion(self, _event=None):
+        if self._scene_dirty:self._sync_scene()
         self.form_view.refresh()
 
     def _trace_write(self, variable, callback):
@@ -1291,31 +1310,14 @@ class _CardsPage:
         return self._card_render_generation
 
     def _render_card_batch(self, sessions, *, base_count=0, row_count=None):
-        if not self.page.winfo_exists() or not self.cards_frame.winfo_exists():
+        if not self.page.winfo_exists():
             return
-        for session in sessions:
-            self._card(session)
-        shown = base_count + len(sessions)
+        self._drawn_sessions.extend(sessions)
+        self._scene_dirty=True
+        shown=len(self._drawn_sessions)
         if row_count is None:
-            row_count = sum(session["rounds"] for session in self.sessions)
-        self.list_meta_var.set(
-            f"{len(self.sessions):,} 个会话 · {row_count:,} 轮 · {shown:,} 个已显示"
-        )
-        if shown < len(self.sessions):
-            self._add_load_more_button()
-
-    def _add_load_more_button(self):
-        remaining = len(self.sessions) - self.limit
-        if remaining <= 0:
-            return
-        self.load_more_button = tk.Button(
-            self.cards_frame, text=f"加载更多会话（剩余 {remaining:,}）",
-            command=self._load_more, bg=CARD, fg=BLUE,
-            activebackground=BORDER, activeforeground=FG,
-            relief="flat", font=typefont("caption"), pady=8,
-            cursor="hand2",
-        )
-        self.load_more_button.pack(fill="x", pady=(0, 8))
+            row_count=sum(session["rounds"] for session in self.sessions)
+        self.list_meta_var.set(f"{len(self.sessions):,} 个会话 · {row_count:,} 轮 · {shown:,} 个已显示")
 
     def _schedule_scroll_restore(self, generation, y_position):
         self._cancel_after("_scroll_restore_after")
@@ -1331,8 +1333,8 @@ class _CardsPage:
         self._scroll_restore_after = None
         if generation != self._card_render_generation or not self.page.winfo_exists():
             return
-        self._update_scrollregion()
-        self.scroll.yview_moveto(min(1, max(0, y_position)))
+        if self._scene_dirty:self._sync_scene()
+        self.form_view.refresh(top=y_position is None,anchor=y_position)
 
     def _bind_filter_wheel(self, combo):
         # The widget binding runs before TCombobox, which changes the value on
@@ -1343,6 +1345,7 @@ class _CardsPage:
 
     def _filter_mousewheel(self, event):
         combo = event.widget
+        if getattr(self,"_tools_view","report")!="report":return "break"
         if combo.instate(("pressed",)):
             return None
         self.form_view.scroll_wheel(event)
@@ -1351,7 +1354,7 @@ class _CardsPage:
         return "break"
 
     def _mousewheel(self, event):
-        if not self.page.winfo_exists():
+        if not self.page.winfo_exists() or self._tools_view!="report":
             return None
         # Only registered filter widgets intercept their own wheel. The native
         # listbox of a posted combobox is not a Python Combobox instance.
@@ -1603,7 +1606,7 @@ class _CardsPage:
             return
         self._range_now = datetime.now().timestamp()
         generation = self._cancel_card_render()
-        y_position = 0 if reset else self.scroll.yview()[0]
+        y_position=None if reset else self.form_view.capture_anchor()
 
         sessions, rows = self._select_data()
         chart_signature = (
@@ -1632,12 +1635,9 @@ class _CardsPage:
         self.list_meta_var.set(
             f"{len(sessions):,} 个会话 · {len(rows):,} 轮 · 0 个已显示"
         )
-        for widget in self.cards_frame.winfo_children():
-            widget.destroy()
-        self.load_more_button = None
+        self._drawn_sessions=[]
+        self._scene_dirty=True
         if not sessions:
-            tk.Label(self.cards_frame, text="当前筛选条件下没有计量记录。",
-                     bg=BG, fg=MUTED, font=(FONT, 10), pady=26).pack(fill="x")
             self.list_meta_var.set(f"0 个会话 · {len(rows):,} 轮 · 0 个已显示")
             self._schedule_scroll_restore(generation, y_position)
         else:
@@ -1815,7 +1815,8 @@ class _CardsPage:
         self.daily_model_items = {}
         self._daily_hover_day = None
         width = max(250, canvas.winfo_width())
-        height = max(210, canvas.winfo_height())
+        actual=canvas.winfo_height()
+        height=actual if actual>1 else int(canvas.cget("height"))
         rows = self.daily_series
         if not rows:
             axis.configure(width=1)
@@ -1960,8 +1961,11 @@ class _CardsPage:
         if canvas is None or not canvas.winfo_exists():
             return
         try:
-            pointer_x = canvas.winfo_pointerx() - canvas.winfo_rootx()
-            pointer_y = canvas.winfo_pointery() - canvas.winfo_rooty()
+            px,py=canvas.winfo_pointerxy()
+            if not canvas.winfo_viewable() or canvas.winfo_containing(px,py) is not canvas:
+                self._daily_leave()
+                return
+            pointer_x,pointer_y=px-canvas.winfo_rootx(),py-canvas.winfo_rooty()
         except tk.TclError:
             return
         if 0 <= pointer_x < canvas.winfo_width() and 0 <= pointer_y < canvas.winfo_height():
@@ -2245,10 +2249,7 @@ class _CardsPage:
         new_limit = min(len(self.sessions), previous_limit + PAGE_SIZE)
         if new_limit <= previous_limit:
             return
-        y_position = self.scroll.yview()[0]
-        if self.load_more_button is not None:
-            self.load_more_button.destroy()
-            self.load_more_button = None
+        y_position=self.form_view.capture_anchor()
         generation = self._cancel_card_render()
         self.limit = new_limit
         self._render_card_batch(
@@ -2265,191 +2266,11 @@ class _CardsPage:
             self._conversation_price_key=cache_key
         return _conversation_price_summary(session,self._conversation_prices)
 
-    def _card(self, session):
-        box = tk.Frame(self.cards_frame, bg=CARD, highlightbackground=BORDER,
-                       highlightthickness=1, padx=12, pady=9)
-        box.pack(fill="x", pady=(0, 8))
-
-        title_row = tk.Frame(box, bg=CARD)
-        title_row.pack(fill="x")
-        title = session["title"]
-        tk.Label(title_row, text=title[:54] + ("…" if len(title) > 54 else ""),
-                 bg=CARD, fg=FG, font=(FONT, 10, "bold"), anchor="w").pack(
-                     side="left", fill="x", expand=True)
-        tk.Label(title_row, text=_stamp(session["latest_ts"]), bg=CARD, fg=GREEN,
-                 font=typefont("caption"), anchor="e").pack(side="right")
-
-        identity = session.get("thread_id")
-        identity_text = f"编号 {identity[-8:]}" if identity else "旧记录 · 未关联会话 ID"
-        if session["child_thread_ids"] and self.agent_var.get() == "合并子代理":
-            identity_text += f"  ·  已合并 {len(session['child_thread_ids'])} 个子代理会话"
-        elif session.get("parent_thread_id"):
-            identity_text += f"  ·  子代理，父会话 {session['parent_thread_id'][-8:]}"
-        tk.Label(box, text=identity_text, bg=CARD, fg=MUTED,
-                 font=typefont("caption"), anchor="w").pack(fill="x", pady=(3, 0))
-        tk.Label(box, text=f"{session['model_label']}  ·  {session['rounds']:,} 轮  ·  {session['role']}",
-                 bg=CARD, fg=MUTED, font=typefont("caption"), anchor="w").pack(fill="x", pady=(2, 6))
-
-        metrics = tk.Frame(box, bg=CARD)
-        metrics.pack(fill="x")
-        input_tokens = _number(session["input"])
-        cached = min(input_tokens, _number(session["cached"]))
-        cache_rate = f"{cached / input_tokens:.1%}" if input_tokens else "—"
-        scope, report, subtotal = self._price_for_conversation(session)
-        for column, (label, value) in enumerate((
-            ("累计 Token", _format_count(session["total"])),
-            ("输入缓存命中", cache_rate),
-            ("累计耗时", _format_duration(session["duration_ms"])),
-            (scope, report[0].label),
-        )):
-            metrics.grid_columnconfigure(column, weight=1, uniform="card-metric")
-            tile = tk.Frame(metrics, bg=CARD)
-            tile.grid(row=0, column=column, sticky="nsew", padx=(0, 5))
-            tk.Label(tile, text=label, bg=CARD, fg=LABEL_INK,
-                     font=typefont("label"), anchor="w").pack(fill="x")
-            metric = tk.Label(tile, text=value, bg=CARD, fg=FG,
-                              font=(FONT, 10, "bold"), anchor="w")
-            metric.pack(fill="x", pady=(1, 0))
-            if column == 0:
-                _bind_exact_tokens(metric, self.page, lambda: [("累计 Token", session["total"])])
-            elif column == 3 and subtotal is not None:
-                tk.Label(tile,text=f"筛选内 {subtotal[0].label}",bg=CARD,fg=MUTED,
-                         font=typefont("caption"),anchor="w").pack(fill="x",pady=(1,0))
-
-        self._cache_bar(box, session)
-        detail = dashboard_body(box, CARD)
-        key = session["key"]
-        toggle = tk.Button(
-            box, text="▾ 轮次详情" if key in self.open_details else "▸ 轮次详情",
-            command=lambda: self._toggle_details(session, detail, toggle),
-            bg=CARD, fg=BLUE, activebackground=CARD, activeforeground=FG,
-            relief="flat", font=typefont("caption"), anchor="w", cursor="hand2",
-        )
-        toggle.pack(anchor="w", pady=(4, 0))
-        if key in self.open_details:
-            self._render_turns(session, detail)
-            detail.pack(fill="x", pady=(5, 0))
-
-    def _cache_bar(self, parent, session):
-        input_tokens = _number(session["input"])
-        cached = min(input_tokens, _number(session["cached"]))
-        non_cached = max(0, input_tokens - cached)
-        output = _number(session["output"])
-        parts = ((non_cached, ORANGE), (cached, BLUE), (output, PURPLE))
-        bar = tk.Canvas(parent, height=8, bg=TRACK, highlightthickness=0, bd=0)
-        bar.pack(fill="x", pady=(7, 4))
-
-        def draw(event=None):
-            width = max(0, event.width if event else bar.winfo_width())
-            bar.delete("all")
-            denominator = sum(value for value, _color in parts)
-            if not denominator or not width:
-                return
-            left = 0
-            for value, color in parts:
-                right = left + width * value / denominator
-                if value:
-                    bar.create_rectangle(left, 0, right, 8, fill=color, outline="")
-                left = right
-
-        bar.bind("<Configure>", draw)
-        legend = tk.Frame(parent, bg=CARD)
-        legend.pack(fill="x")
-        for column, (name, value, color) in enumerate((
-            ("非缓存输入", non_cached, ORANGE),
-            ("缓存输入", cached, BLUE),
-            ("输出", output, PURPLE),
-        )):
-            legend.grid_columnconfigure(column, weight=1, uniform="cache-legend")
-            cell = tk.Frame(legend, bg=CARD)
-            cell.grid(row=0, column=column, sticky="nsew")
-            tk.Label(cell, text="● " + name, bg=CARD, fg=color,
-                     font=typefont("caption"), anchor="w").pack(fill="x")
-            amount = tk.Label(cell, text=_format_count(value), bg=CARD, fg=FG,
-                              font=typefont("label"), anchor="w")
-            amount.pack(fill="x")
-            _bind_exact_tokens(amount, self.page, lambda label=name, count=value: [(label, count)])
-
-    def _toggle_details(self, session, detail, button):
-        key = session["key"]
-        if key in self.open_details:
-            self.open_details.remove(key)
-            detail.pack_forget()
-            button.configure(text="▸ 轮次详情")
-            return
-        self.open_details.add(key)
-        button.configure(text="▾ 轮次详情")
-        self._render_turns(session, detail)
-        detail.pack(fill="x", pady=(5, 0))
-        self.content.update_idletasks()
-        self._update_scrollregion()
-
-    def _render_turns(self, session, detail):
-        from .price_details_ui import metric_grid
-        for widget in detail.winfo_children():
-            widget.destroy()
-        limit = self.detail_limits.get(session["key"], DETAIL_PAGE_SIZE)
-        rows = session["rows"]
-        self._render_conversation_cost(session,detail)
-        for row in rows[:limit]:
-            line = tk.Frame(detail, bg=BG, padx=8, pady=6)
-            line.pack(fill="x", pady=(0, 3))
-            thread_id = str(row.get("thread_id") or "")
-            source_label = ""
-            if thread_id and thread_id != session.get("thread_id"):
-                source_label = f"子代理 {thread_id[-8:]} · "
-            turn_id = str(row.get("turn") or row.get("turn_id") or "")
-            turn_label = f"轮次 {turn_id[-8:]}  ·  " if turn_id else ""
-            outcome = usage_status_label(row)
-            tk.Label(
-                line,
-                text=f"{source_label}{turn_label}{_stamp(row.get('ts'))}  ·  {row.get('model') or '未知模型'}  ·  {outcome}",
-                bg=BG, fg=ORANGE if row.get("usage_status") in ("failed", "aborted") else MUTED,
-                font=typefont("caption"), anchor="w",
-            ).pack(fill="x")
-            input_tokens = _number(row.get("input"))
-            cached = min(input_tokens, _number(row.get("cached")))
-            non_cached = input_tokens - cached
-            total = row.get("total")
-            if total is None:
-                total = input_tokens + _number(row.get("output"))
-            metric_grid(line, (
-                ("非缓存输入", _format_chart_count(non_cached)), ("缓存读取", _format_chart_count(cached)),
-                ("输出", _format_chart_count(row.get("output"))), ("其中：推理", _format_chart_count(row.get("reasoning"))),
-                ("总 Token", _format_chart_count(total)), ("耗时", _format_duration(row.get("duration_ms"))),
-                ("首 Token", _format_duration(row.get("first_ms"))), ("API 参考费用", pricing.summarize_prices((row,))[0].label),
-            ))
-        if len(rows) > limit:
-            remaining = len(rows) - limit
-            tk.Button(
-                detail, text=f"加载更早轮次（剩余 {remaining:,}）",
-                command=lambda: self._load_more_turns(session, detail),
-                bg=CARD, fg=BLUE, activebackground=BORDER,
-                activeforeground=FG, relief="flat", font=typefont("caption"),
-                pady=5, cursor="hand2",
-            ).pack(fill="x", pady=(2, 0))
-
-    def _render_conversation_cost(self, session, detail):
-        from .price_details_ui import open_price_details, line
-        scope, report, subtotal = self._price_for_conversation(session)
-        total = report[0]
-        panel = tk.Frame(detail, bg=BG, padx=10, pady=8)
-        panel.pack(fill="x", pady=(0, 7))
-        line(panel, f"{scope}  {total.label}", bold=True, size=10)
-        line(panel, f"已估 {total.known:,}/{total.seen:,} 轮 · 仅计本机已收录数据 · 非实际账单", color=MUTED)
-        if subtotal is not None:
-            part = subtotal[0]
-            line(panel, f"筛选内 {part.label}（已估 {part.known:,}/{part.seen:,} 轮）", color=BLUE)
-        ttk.Button(panel, text="查看费用明细 ›", command=lambda: open_price_details(
-            panel, report, scope.split(" · ", 1)[0])).pack(anchor="w", pady=(3, 0))
-
-
-    def _load_more_turns(self, session, detail):
-        key = session["key"]
-        self.detail_limits[key] = self.detail_limits.get(key, DETAIL_PAGE_SIZE) + DETAIL_PAGE_SIZE
-        self._render_turns(session, detail)
-        self.content.update_idletasks()
-        self._update_scrollregion()
+    def _card(self,session):
+        """Append a measured fixture/row without creating any child windows."""
+        self._drawn_sessions.append(session)
+        self._scene_dirty=True
+        self._schedule_scroll_restore(self._card_render_generation,self.form_view.capture_anchor())
 
     def _build_load_state(self):
         # Cover the initial placeholders, rather than rendering zeros before I/O
@@ -2637,6 +2458,7 @@ class _CardsPage:
             self.history_rows = history
             self.quota_signature = quota_signature
             self._update_quota()
+            self.form_view.invalidate()
 
         if partial:
             account_status = " · 账号归属加载中，仅显示账本已有记录"

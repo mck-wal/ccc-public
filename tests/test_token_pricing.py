@@ -165,14 +165,18 @@ class ConversationPriceTests(unittest.TestCase):
         first=dict(row("a"),thread_id="thread")
         old=dict(row("b",model="unknown"),thread_id="thread")
         page.rows=[first,old]
-        panel=tk.Frame(root)
-        page._render_turns(cards_ui.group_sessions([first])[0],panel)
+        session=cards_ui.group_sessions([first])[0]
+        scene=page.session_scene
+        scene.set_data([session],expanded={session["key"]},price_for=page._price_for_conversation)
+        scene.paint(0,1200,scene.measure(1200))
+        panel=page.page
         def text(widget):
             for child in widget.winfo_children():
                 if isinstance(child,tk.Label):
                     yield child.cget("text")
                 yield from text(child)
-        rendered="\n".join(text(panel))
+        rendered="\n".join(page.scroll.itemcget(i,"text") for i in page.scroll.find_withtag(scene.tag)
+                           if page.scroll.type(i)=="text")
         self.assertIn("整段会话 · API 参考费用  US$1.01（部分）",rendered)
         self.assertIn("筛选内 US$1.01",rendered)
         self.assertIn("已估 1/2 轮",rendered)
@@ -182,7 +186,8 @@ class ConversationPriceTests(unittest.TestCase):
             for child in widget.winfo_children():
                 yield child
                 yield from walk(child)
-        next(w for w in walk(panel) if isinstance(w,ttk.Button) and "费用明细" in w["text"]).invoke()
+        target=next(tag for tag,(action,key,payload,text_) in scene._actions.items() if action=="price")
+        scene._activate(target)
         win = next(w for w in walk(panel) if isinstance(w,tk.Toplevel))
         details = "\n".join(text(win))
         self.assertIn("按短档拆分 · 非缓存输入\nUS$0.60",details)

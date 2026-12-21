@@ -1,6 +1,7 @@
 """Native Tk geometry and data-preservation tests for usage statistics."""
 from datetime import date, timedelta
 import tkinter as tk
+from tkinter import ttk
 import unittest
 from unittest.mock import patch
 
@@ -23,11 +24,19 @@ class TokenCompositionLayoutTests(unittest.TestCase):
             self.skipTest(f"No graphics display: {error}")
         self.addCleanup(self.root.destroy)
 
-    def build_page(self, scale, width):
+    def build_page(self, scale, width, *, chart="composition"):
         self.root.tk.call("tk", "scaling", scale)
         self.set_width(width)
         page = _CardsPage(self.root, None)
         page._show_load_state("ready")
+        page._open_tools("daily")
+        target = page.composition_canvas if chart == "composition" else page.daily_canvas
+        tab = target
+        while not isinstance(tab.master, ttk.Notebook):
+            tab = tab.master
+        tab.master.select(tab)
+        self.root.update()
+        self.assertTrue(target.winfo_viewable(), "Geometry must use the chart visible to the user")
         page._update_summary([], [{"input": 1_513_000_000, "cached": 1_201_000_000,
                                   "output": 6_803_600, "total": 1_519_803_600}])
         self.root.update()
@@ -91,7 +100,7 @@ class TokenCompositionLayoutTests(unittest.TestCase):
             show.assert_called_once_with("精确 Token 数量", "缓存读取  1,201,000,000", parent=page.page)
 
     def test_fixed_daily_amounts_have_room_and_all_dates_remain_scrollable(self):
-        page = self.build_page(2.22, 900)
+        page = self.build_page(2.22, 900, chart="daily")
         values = (13_040_900, 48_727_300, 42_997_200, 92_170_300, 66_682_600, 26_122_300)
         amounts = values * 5
         dates = [(date(2026,12,1) + timedelta(days=i)).isoformat() for i in range(len(amounts))]

@@ -149,7 +149,14 @@ class UiSmokeTests(unittest.TestCase):
         from types import SimpleNamespace
         original_scale = self.root.tk.call("tk", "scaling")
         page = _CardsPage(self.root, self.store)
+        page._show_load_state("ready")
+        page._open_tools("daily")
+        model_tab = page.model_canvas.master
+        book = model_tab.master
+        self.assertIsInstance(book, ttk.Notebook)
+        book.select(model_tab)
         self.root.update()
+        self.assertTrue(page.model_canvas.winfo_viewable())
         models = [
             {"model": f"chatgpt-web/gpt-long-model-name-{i}-instant", "total": 650_000_000 // (i+1)}
             for i in range(9)

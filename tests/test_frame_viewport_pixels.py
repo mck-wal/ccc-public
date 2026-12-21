@@ -183,6 +183,7 @@ class DashboardPaint(unittest.TestCase):
                             "total":7009100+i} for i in range(1,24)]
         page._prepare_daily_series()
         page._draw_daily()
+        page.form_view.invalidate()  # synthetic fixture changes bypass the normal snapshot callback
         root.update()
         c,p=page.scroll,page.form_view
         coords=[(x,y) for y in range(20,min(430,c.winfo_height()-3),9)
@@ -199,9 +200,10 @@ class DashboardPaint(unittest.TestCase):
                 sleep(.012)
         before=get()
         self.assertGreater(len(set(before)-{0xffffffff}),8)
-        chart_top=page.daily_canvas.winfo_rooty()-c.winfo_rooty()
-        mid=max(0,min(p.height-c.winfo_height(),chart_top-60))
-        self.assertGreater(mid,250)
+        self.assertEqual(c.winfo_children(),[],"scrollable report must have no native child HWND")
+        chart_top=next(y for name,y,h in page.overview_scene._layout(p.width)[3] if name=="daily")
+        mid=max(0,min(p.height-c.winfo_height(),chart_top))
+        self.assertGreater(mid,100)
         checked=0
         for repeat in range(3):
             for _ in range(25):

@@ -152,6 +152,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     opening=tabs.page("自动开启用量")
     windows=tabs.page("额度历史")
     radar_page=tabs.page("重置雷达") if radar is not None else None
+    ladder_page=tabs.page("模型天梯")
     radar_panel=None
     radar_signature=None
     tasks=tabs.page("任务中心")
@@ -1247,6 +1248,11 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             if view!=radar_signature:
                 radar_panel.render(view)
                 radar_signature=view
+        elif key==str(ladder_page):
+            if not getattr(ladder_page,"ladder",None):
+                from .model_ladder_ui import ModelLadder
+                ladder_page.ladder=ModelLadder(ladder_page)
+                ladder_page.ladder.pack(fill="both",expand=True)
         elif key==str(tasks):
             refresh_tasks()
         elif key==str(usage):

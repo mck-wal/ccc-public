@@ -2,11 +2,11 @@
 
 **在 Windows 上集中管理 Codex：看额度、排任务、跟踪续作和 Token 用量。**
 
-[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.30) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
+[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.32) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
 
 ## 下载后怎么用？
 
-在 Releases 下载 **CCC-0.52.30-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
+在 Releases 下载 **CCC-0.52.32-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
 
 ## 主要功能
 
@@ -18,6 +18,7 @@
 | **五小时窗口计时** | 可选：确认窗口空闲并满足执行条件后，尝试以低消耗请求启动新窗口。它不是额外赠送额度，也不会兑换重置卡。 |
 | **重置雷达** | 用月历区分已记录的重置、公告和第三方预测，合并同一事件的多个来源。预测不等于官方承诺或本机到账。[数据来源及说明](docs/reset-radar.md) |
 | **Token 统计与导出** | 按日期、模型、来源或会话查看本机可核实的轮次；区分普通输入、缓存输入和输出，支持补录、每日图表和 CSV。API 参考价格是估算，不是订阅账单。 |
+| **模型天梯** | 编程、科学推理与综合指数独立排行，支持筛选、搜索和双模型对比。可离线查看，手动更新才联网。 |
 | **项目和日常管理** | 支持项目分组、交接笔记和周期预约。可托盘运行、定时暂停调度、查看失败日志并备份本地任务库。 |
 
 ## 隐私与联网
@@ -27,6 +28,22 @@
 - 重置雷达读取公开信息，检查更新时从 GitHub 读取公开发行信息。这些请求不附带你的 Codex 提示词、会话内容、Token 记录或账号凭据。网站仍可看到普通网络连接信息，例如 IP 地址。
 - 如果你启用续作、预约或自动开窗，CCC 会通过本机 Codex 请求执行相应操作；提示词等必要数据由 Codex 发往其配置的服务。CCC 不会把这些数据另发给开发者。
 
+
+## 0.52.32 · 模型天梯
+
+- 新增编程、科学推理和综合指数。内置可离线阅读的 Epoch AI 快照，支持筛选、搜索、并排对比和手动刷新。
+
+## 模型天梯的数据来源
+
+- 编程为 [Epoch AI MirrorCode](https://epoch.ai/benchmarks/mirrorcode) 的长程程序复刻成绩，推理为 [GPQA Diamond](https://epoch.ai/benchmarks/gpqa-diamond) 的科学问答成绩。综合为 [Epoch Capabilities Index](https://epoch.ai/eci)，不是百分比。三者独立，不混排；模型版本、推理设置及日期不混同。缺测不计零。速度和成本没有同口径记录时显示为未提供。
+- 榜单打开时读取本地快照；只有手动点「更新榜单」才向 Epoch AI 请求公开数据。该请求不发送 Codex 数据、提示词、Token 日志或账户信息；数据源可看到普通网络连接信息。更新失败会保留原快照。
+- 数据归属 Epoch AI, *Capabilities & benchmarking*，[原始下载和引用](https://epoch.ai/benchmarks/use-this-data)，数据采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。CCC 转换了字段、排序、分档和部分单位；只使用其自产分数，不包含试题、逐题日志或第三方成绩。CCC 软件自身的限制不适用于这些 CC BY 4.0 数据。
+
+## 0.52.31 · 用量统计改为单画布滚动
+
+- 用量总览、图表、会话卡和轮次明细不再随滚轮搬动整页原生控件；改为在固定画布上绘制可见内容和少量预留行，复用已有画面，避免快滚时出现重复的旧文字和横条。
+- 保留筛选、导出、会话与费用明细，补齐快滚、反向滚、拖滚动条和展开明细的运动像素回归。修复高缩放、小窗口中日图的底部操作被挤掉的问题。
+- 仅改显示与交互，不改变 Token 统计口径、任务调度或历史数据。
 
 ## 0.52.30 · 快速滚动绘制与更新连接
 

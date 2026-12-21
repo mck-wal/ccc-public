@@ -25,16 +25,23 @@ class AppHoverChecks(unittest.TestCase):
                     yield w
                     for i in w.winfo_children():
                         yield from all_widgets(i)
-                covers=0
-                for caption,expected in (("用量统计",4),("重置雷达",1),("更多工具",1)):
+                tested=set()
+                screens=(("用量统计",None,1),("用量统计","指标明细",3),("用量统计","交互图表",2),
+                         ("重置雷达",None,1),("更多工具",None,1))
+                for caption,tool,expected in screens:
                     nav=next(w for w in all_widgets(root) if getattr(w,"ccc_view_title",None)==caption)
                     nav.invoke()
                     root.update()
+                    if tool:
+                        button=next(w for w in all_widgets(root) if w.winfo_viewable()
+                                    and isinstance(w,tk.ttk.Button) and str(w.cget("text"))==tool)
+                        button.invoke();root.update()
                     hints=[w for w in all_widgets(root) if getattr(w,"ccc_help",None)
-                           and w.winfo_ismapped()]
-                    self.assertEqual(len(hints),expected)
+                           and w.winfo_viewable()]
+                    self.assertEqual(len(hints),expected,(caption,tool))
                     for w in hints:
                         h=w.ccc_help
+                        if h in tested:continue
                         self.assertTrue(w.winfo_viewable())
                         self.assertEqual(h._popup.state(),"withdrawn")
                         w.event_generate("<Enter>",when="now")
@@ -49,8 +56,8 @@ class AppHoverChecks(unittest.TestCase):
                         w.event_generate("<Leave>",when="now")
                         root.update_idletasks()
                         self.assertFalse(h._popup.winfo_ismapped())
-                        covers+=1
-                self.assertEqual(covers,6)
+                        tested.add(h)
+                self.assertEqual(len(tested),6)
             finally:
                 root.destroy()
                 store.close()

@@ -47,11 +47,13 @@ class DailyChartTkLayoutTests(unittest.TestCase):
             self.root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(f"Tk is unavailable: {exc}")
-        self.root.withdraw()
         self.root.geometry("1460x973")
         self.page = _CardsPage(self.root, object())
+        self.page._show_load_state("ready")
+        self.page._open_tools("daily")
         self.page.daily_canvas.configure(height=260)
-        self.root.update_idletasks()
+        self.root.update()  # deliver Windows Map/Configure for the selected interactive tab
+        self.assertTrue(self.page.daily_canvas.winfo_viewable())
 
     def tearDown(self):
         if hasattr(self, "root"):
@@ -74,6 +76,7 @@ class DailyChartTkLayoutTests(unittest.TestCase):
         expected = ["Web · " + model for model in models]
         lines = []
         for width in (1214, 714, 1214):
+            self.page.chart_book.select(0)
             legend.place(width=width)
             ranking.place(width=width)
             self.root.update_idletasks()
@@ -92,6 +95,8 @@ class DailyChartTkLayoutTests(unittest.TestCase):
                 if i:
                     last = legend.bbox(items[i - 1])
                     self.assertTrue(y0 >= last[3] or x0 >= last[2])
+            self.page.chart_book.select(2)
+            self.root.update_idletasks()
             texts = [item for item in ranking.find_all() if ranking.type(item) == "text"]
             self.assertEqual([ranking.itemcget(item, "text") for item in texts[::2]], expected)
             self.assertEqual([model for _, _, model in self.page.model_hitboxes], names)
@@ -195,6 +200,7 @@ class DailyChartTkLayoutTests(unittest.TestCase):
 
     def test_date_presets_open_latest_and_explicit_jump_preserves_fixed_axis(self):
         self.root.geometry("840x720")
+        self.page._open_tools("filters")
         self.root.update_idletasks()
         today = date.today()
         self.page.rows = [

@@ -16,7 +16,9 @@ class UsageVisualInteraction(unittest.TestCase):
         self.root.geometry("1050x770")
         self.page = _CardsPage(self.root, None)
         self.page._show_load_state("ready")
+        self.page._open_tools("daily")
         self.root.update()
+        self.assertTrue(self.page.daily_canvas.winfo_viewable())
         self.page.daily_series = [
             {"day": f"2026-12-{i:02d}", "models": {"model": 9001 * i}, "total": 9001 * i}
             for i in range(1, 30)]
@@ -70,9 +72,11 @@ class UsageVisualInteraction(unittest.TestCase):
             self.assertFalse(x0 < left < x1 or x0 < right < x1)
 
     def test_filter_controls_genuinely_stack_when_narrow(self):
+        self.page._open_tools("report")
         self.root.geometry("680x770")
         self.root.update()
         top, bottom = self.page.filter_primary, self.page.filter_aux
+        self.assertTrue(top.winfo_viewable() and bottom.winfo_viewable())
         self.assertGreaterEqual(bottom.winfo_y(), top.winfo_y() + top.winfo_height())
 
 

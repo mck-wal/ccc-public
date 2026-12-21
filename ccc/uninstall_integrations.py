@@ -119,6 +119,15 @@ def data_plan(folder):
                 continue
             if DATABASE.fullmatch(p.name) and ccc_db(p):
                 found.append(p)
+            elif p.name == "model-ladder-v1.json" and p.stat().st_size < 2_000_000:
+                j = json.loads(p.read_text(encoding="utf-8-sig"))
+                if (isinstance(j, dict) and j.get("version") == 1
+                        and isinstance(j.get("tracks"), dict)
+                        and set(j["tracks"]) == {"epoch_mirrorcode", "epoch_gpqa", "epoch_eci"}
+                        and all(isinstance(v, dict) and v.get("source") == k
+                                and isinstance(v.get("rows"), list)
+                                for k, v in j["tracks"].items())):
+                    found.append(p)
             elif p.name in ("reset_radar.json", "reset_radar.tmp") and p.stat().st_size < 32*1024*1024:
                 j = json.loads(p.read_text(encoding="utf-8-sig"))
                 if isinstance(j, dict) and isinstance(j.get("events"), list) and isinstance(j.get("observations"), dict) and isinstance(j.get("sources"), dict):

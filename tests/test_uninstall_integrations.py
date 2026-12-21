@@ -73,6 +73,9 @@ class Integrations(unittest.TestCase):
         (self.folder/"ccc.sqlite3-wal").write_bytes(b"sidecar")
         radar = self.folder/"reset_radar.json"
         radar.write_text('{"events":[],"observations":{},"sources":{}}')
+        ladder = self.folder/"model-ladder-v1.json"
+        ladder.write_text(json.dumps({"version": 1, "tracks":
+            {k:{"source":k,"rows":[{}]} for k in ("epoch_mirrorcode","epoch_gpqa","epoch_eci")}}))
         foreign = self.folder/"personal.txt"; foreign.write_text("do not delete")
         external = self.base/"external.sqlite3";external.write_bytes(db.read_bytes())
         subdir = self.folder/"my exports";subdir.mkdir()
@@ -91,7 +94,9 @@ class Integrations(unittest.TestCase):
         (self.folder/"ccc.sqlite3-wal").write_bytes(b"foreign")
         (self.folder/"reset_radar.json").write_bytes(b"{}")
         u.user_data(self.folder,True)
-        self.assertEqual(len(list(self.folder.iterdir())),3)
+        (self.folder/"model-ladder-v1.json").write_text('{"version":1,"tracks":{}}')
+        u.user_data(self.folder,True)
+        self.assertEqual(len(list(self.folder.iterdir())),4)
         with self.assertRaises(ValueError): u.safe(self.base/".."/"outside")
 
     @unittest.skipUnless(os.name=="nt","junction test uses the Windows API")

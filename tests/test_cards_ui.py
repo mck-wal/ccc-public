@@ -218,14 +218,12 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         self.assertEqual(sum(day.get("interrupted_tokens", 0) for day in page.daily_series), 250)
         session, = page.sessions
         self.assertEqual(session["total"], 250)
-        holder = tk.Frame(self.root)
-        page._render_turns(session, holder)
-        def labels(widget):
-            if isinstance(widget, tk.Label):
-                yield widget.cget("text")
-            for child in widget.winfo_children():
-                yield from labels(child)
-        self.assertTrue(any("失败" in text for text in labels(holder)))
+        scene=page.session_scene
+        scene.set_data([session],expanded={session["key"]},price_for=page._price_for_conversation)
+        scene.paint(0,1024,scene.measure(1024))
+        rendered=[page.scroll.itemcget(i,"text") for i in page.scroll.find_withtag(scene.tag)
+                  if page.scroll.type(i)=="text"]
+        self.assertTrue(any("失败" in text for text in rendered))
 
     def test_native_widget_for_each_closed_filter_scrolls_outer_not_filter(self):
         self.root.deiconify()
@@ -296,12 +294,15 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         def walk(widget):
             if isinstance(widget, tk.Label):
                 texts.append(str(widget.cget("text")))
+            if isinstance(widget, tk.ttk.Treeview):
+                for item in widget.get_children():
+                    texts.extend(str(v) for v in widget.item(item,"values"))
             for child in widget.winfo_children():
                 walk(child)
         walk(page.machine_ranking)
         self.assertIn("本机 Token 总榜 · 全部历史", texts)
         self.assertIn("普通对话空投复盘", texts)
-        self.assertIn("8万 Token", texts)
+        self.assertIn("8万", texts)
         self.assertIn("未归属", texts)
         self.assertEqual(sum("当前账号" in label for label in texts), 2)
 
@@ -322,14 +323,8 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         self.root.update_idletasks()
 
     def _visible_card_titles(self):
-        cards = [
-            widget for widget in self.page.cards_frame.winfo_children()
-            if widget is not self.page.load_more_button and widget.winfo_class() == "Frame"
-        ]
-        return [
-            card.winfo_children()[0].winfo_children()[0].cget("text")
-            for card in cards
-        ]
+        self.root.update_idletasks()
+        return [s["title"] for s in self.page.session_scene.sessions]
 
     def _summary_snapshot(self):
         return {
@@ -349,8 +344,8 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         expected_titles = [session["title"] for session in self.page.sessions]
         self.assertEqual(INITIAL_CARD_COUNT, 2)
         self.assertEqual(self._visible_card_titles(), expected_titles[:2])
-        self.assertIsNotNone(self.page.load_more_button)
-        self.assertIn("剩余 8", self.page.load_more_button.cget("text"))
+        self.assertGreater(self.page.session_scene.remaining,0)
+        self.assertEqual(self.page.session_scene.remaining,8)
         self.assertIn("2 个已显示", self.page.list_meta_var.get())
 
         self._pump_events()
@@ -364,7 +359,7 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
         expected_titles = [session["title"] for session in self.page.sessions]
         summary_before = self._summary_snapshot()
         self.assertEqual(self._visible_card_titles(), expected_titles[:INITIAL_CARD_COUNT])
-        self.assertIsNotNone(self.page.load_more_button)
+        self.assertGreater(self.page.session_scene.remaining,0)
 
         for expected_count in (INITIAL_CARD_COUNT + PAGE_SIZE,
                                INITIAL_CARD_COUNT + PAGE_SIZE * 2,
@@ -377,7 +372,7 @@ class CardsPageBatchRenderingTests(unittest.TestCase):
             self.assertEqual(self._summary_snapshot(), summary_before)
             self.assertIn(f"{expected_count} 个已显示", self.page.list_meta_var.get())
 
-        self.assertIsNone(self.page.load_more_button)
+        self.assertEqual(self.page.session_scene.remaining,0)
 
     def test_sort_agent_mode_and_filters_restart_from_first_page(self):
         now = int(time.time())
