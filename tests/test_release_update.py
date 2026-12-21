@@ -17,52 +17,52 @@ from tests.test_appointment_ui import widget_with_text, walk
 def record(version="0.52.24"):
     tag = "v" + version
     name = f"CCC-{version}-Windows-x64.zip"
-    return {"draft": False, "prerelease": False, "tag_name": tag,
-            "html_url": f"{upd.RELEASES}/tag/{tag}", "body": "修正开始时间",
-            "assets": [{"name": name, "state": "uploaded", "size": 4800,
-                        "browser_download_url": f"{upd.RELEASES}/download/{tag}/{name}"}]}
+    return {"schema": 1, "channel": "stable", "platform": "windows-x64",
+            "tag": tag, "notes": "修正开始时间", "asset_name": name,
+            "asset_size": 4800, "sha256": "ab" * 32}
 
 
 class UpdateTests(unittest.TestCase):
     def test_strict_numeric_comparison(self):
         for installed, state in [("0.52.9","newer"), ("0.52.24","current"), ("0.53.1","ahead")]:
             with self.subTest(installed=installed):
-                r = upd.parse_release(record(), installed)
+                r = upd.parse_manifest(record(), installed)
                 self.assertEqual((r.version, r.state, r.notes), ("0.52.24",state,"修正开始时间"))
 
-    def test_ignore_unpublished_nonstable_missing_package_and_unrelated_release(self):
-        for key, value in [("draft",True),("prerelease",True),("tag_name","v0.52.24-rc1"),("assets",[]),
-                           ("html_url","https://github.com/example/demo/releases/tag/v0.52.24")]:
+    def test_ignore_nonstable_or_unsafe_manifest(self):
+        for key, value in [("schema", True), ("schema", 2), ("platform", "linux-x64"),
+                           ("channel", "beta"), ("tag", "0.52.24"), ("tag", "v0.52.24-rc1"),
+                           ("tag", "v0.52.24/../../../tag/stable"), ("tag", "v0.052.24"),
+                           ("asset_name", "../CCC-0.52.24-Windows-x64.zip"),
+                           ("asset_name", "CCC-0.52.24-Windows-arm64.zip"), ("asset_size", 0),
+                           ("asset_size", True), ("asset_size", 5.5), ("sha256", "AB" * 32),
+                           ("sha256", "sha256:" + "ab" * 32), ("sha256", "ab" * 31), ("notes", None)]:
             with self.subTest(key=key):
                 with self.assertRaises(upd.UpdateUnavailable):
-                    upd.parse_release(dict(record(), **{key:value}),"0.51.0")
-        for key, value in [("name","Source code.zip"),("size",0),("state","open"),
-                           ("browser_download_url","https://example.org/CCC.zip")]:
-            d=record()
-            d["assets"][0][key]=value
-            with self.subTest(key=key):
-                with self.assertRaises(upd.UpdateUnavailable):
-                    upd.parse_release(d, "0.51.0")
+                    upd.parse_manifest(dict(record(), **{key: value}), "0.51.0")
 
-    def test_public_get_only_to_fixed_destination_and_no_local_identifiers(self):
-        resp=io.BytesIO(json.dumps(record()).encode())
-        resp.geturl=lambda:upd.LATEST_API
+    def test_one_public_get_to_fixed_static_destination_and_no_identifiers(self):
+        data = dict(record(), asset_url="https://example.org/install.exe", html_url="http://example.org")
+        resp=io.BytesIO(json.dumps(data).encode())
+        resp.geturl=lambda:upd.MANIFEST_URL
         opener=Mock(return_value=resp)
-        self.assertEqual(upd.check_release("0.50.0",opener=opener).state,"newer")
+        r = upd.check_release("0.50.0", opener=opener)
+        self.assertEqual((r.state, r.tag, r.asset_name, r.asset_size, r.sha256),
+                         ("newer", "v0.52.24", data["asset_name"], 4800, "ab" * 32))
         opener.assert_called_once()
         req=opener.call_args.args[0]
-        self.assertEqual((req.get_method(), req.full_url, req.data),("GET",upd.LATEST_API,None))
-        self.assertEqual({name.lower() for name,_ in req.header_items()}, {"accept","user-agent"})
+        self.assertEqual((req.get_method(), req.full_url, req.data),
+                         ("GET", "https://raw.githubusercontent.com/mck-wal/ccc-public/main/update/stable-win-x64.json", None))
+        self.assertEqual({name.lower(): value for name, value in req.header_items()},
+                         {"accept": "application/json", "user-agent": "CCC-Update-Check",
+                          "cache-control": "no-cache"})
 
-    def test_network_failure_invalid_or_oversized_payload(self):
-        with self.assertRaises(upd.UpdateUnavailable):
-            upd.check_release("0.50.0",opener=Mock(side_effect=TimeoutError()))
-        for url,data in [(upd.LATEST_API,b"{}"),(upd.LATEST_API,b"bad json"),
-                         (upd.LATEST_API, b"x"*(upd._LIMIT+1)),("https://example.org",b"{}")]:
-            resp=io.BytesIO(data)
-            resp.geturl=lambda:url
-            with self.assertRaises(upd.UpdateUnavailable):
-                upd.check_release("0.50.0",opener=Mock(return_value=resp))
+    def test_release_notes_are_bounded_plain_printable_text(self):
+        text = "\n".join(["a\0\ud800\u202eb", "x" * 450, "3", "4", "5", "6"])
+        r = upd.parse_manifest(dict(record(), notes=text), "0.52.24")
+        self.assertEqual(len(r.notes), 440)
+        self.assertTrue(r.notes.startswith("ab\n"))
+        self.assertTrue(r.notes.endswith("…"))
 
 
 class UpdateEntryTests(unittest.TestCase):

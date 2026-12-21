@@ -2,11 +2,11 @@
 
 **在 Windows 上集中管理 Codex：看额度、排任务、跟踪续作和 Token 用量。**
 
-[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.25) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
+[下载 Windows x64 便携版](https://github.com/mck-wal/ccc-public/releases/tag/v0.52.26) · [浏览源码](ccc/) · [使用许可](LICENSE.txt) · [报告问题](https://github.com/mck-wal/ccc-public/issues)
 
 ## 下载后怎么用？
 
-在 Releases 下载 **CCC-0.52.25-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
+在 Releases 下载 **CCC-0.52.26-Windows-x64.zip**，解压整个压缩包，双击 **CCC.exe**。不需要另外安装 Python，也不要把 exe 从 app 文件夹旁边单独拿走。查看实时账户额度、预约和续作等功能仍需要安装并登录官方 Codex Desktop。便携版面向 Windows 11 x64，未做代码签名。
 
 ## 主要功能
 
@@ -27,6 +27,12 @@
 - 重置雷达读取公开信息，检查更新时从 GitHub 读取公开发行信息。这些请求不附带你的 Codex 提示词、会话内容、Token 记录或账号凭据。网站仍可看到普通网络连接信息，例如 IP 地址。
 - 如果你启用续作、预约或自动开窗，CCC 会通过本机 Codex 请求执行相应操作；提示词等必要数据由 Codex 发往其配置的服务。CCC 不会把这些数据另发给开发者。
 
+
+## 0.52.26 · 静态版本清单
+
+- 检查更新优先读取 GitHub 上的公开稳定版清单，不再请求 GitHub 匿名 REST API。清单不可用时，查询同一仓库的官方发行页。
+- 不需要 GitHub 账号、令牌或第三方服务器。清单用于版本提示，不用于授权自动安装；仍从官方发行页手动下载安装。
+- 发布顺序：先发布并核对正式 Windows x64 附件，再用 `packaging/update_manifest.py` 生成清单并刷新公开仓 `update/stable-win-x64.json`，避免提示下载尚未发布的版本。
 
 ## 0.52.25 · 修复更新检查失败
 
