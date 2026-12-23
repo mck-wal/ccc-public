@@ -1,6 +1,7 @@
 """Reusable, non-modal delayed hover help for Tk widgets."""
 import tkinter as tk
 from .typography import font
+from .dialog_position import monitor_work_area
 
 
 
@@ -20,10 +21,23 @@ def beside(anchor,bounds,size,gap=10):
     return x,clamp(y,t,b-h)
 
 
+def visible_client(origin, size, work, margin=6):
+    """Return the visible intersection in *client* coordinates, not monitor pixels."""
+    rx, ry = origin
+    w, h = size
+    l, t, r, b = work
+    l, t, r, b = max(0,l-rx), max(0,t-ry), min(w,r-rx), min(h,b-ry)
+    if r <= l or b <= t:
+        return None
+    mx, my = min(margin,(r-l-1)//2), min(margin,(b-t-1)//2)
+    return l+mx,t+my,r-mx,b-my
+
+
 def help_badge(owner,title,text,*,background="#181c20",delay_ms=480):
     """A quiet question mark. Click never opens a modal; keyboard can show the same hint."""
     badge=tk.Button(owner,text="?",bg=background,fg="#93befb",activebackground="#283847",
-                    activeforeground="#eef6ff",height=1,width=2,bd=0,padx=1,pady=0,
+                    activeforeground="#eef6ff",height=1,width=2,bd=0,padx=1,pady=0,cursor="hand2",
+                    anchor="center",default="disabled",
                     highlightthickness=1,highlightbackground=background,highlightcolor="#78adff",
                     font=font("label"),relief="flat",takefocus=True)
     help_ui=HoverHelp(badge,text,delay_ms=delay_ms,title=title)
@@ -69,10 +83,12 @@ class HoverHelp:
         # A child overlay is not a second HWND and cannot deactivate its owner.
         self._popup = _InlineHint(self.root,bg="#52718d",padx=1,pady=1,takefocus=False)
         card=tk.Frame(self._popup,bg="#1e2b37",padx=12,pady=9)
-        card.pack()
+        card.pack(fill="both",expand=True)
+        self._popup_title = None
         if title:
-            tk.Label(card,text=title,bg="#1e2b37",fg="#b4d5ff",
-                     font=font("label"),anchor="w").pack(fill="x",pady=(0,4))
+            self._popup_title = tk.Label(card,text=title,bg="#1e2b37",fg="#b4d5ff",
+                     font=font("label"),anchor="w",justify="left",padx=0,pady=0,bd=0)
+            self._popup_title.pack(fill="x",pady=(0,4))
         self._popup_label = tk.Label(card, bg="#1e2b37", fg="#edf2f4",
                                      font=font("caption"), justify="left",
                                      anchor="w", padx=0, pady=0, wraplength=340,
@@ -189,12 +205,9 @@ class HoverHelp:
             # Used only when the owner is still in its first layout cycle.
             if width<=1: width=self.root.winfo_reqwidth()
             if height<=1: height=self.root.winfo_reqheight()
-            bounds=(6,6,max(90,width-6),max(55,height-6))
-            wrap=max(80,min(int(340*scale),bounds[2]-bounds[0]-32))
-            self._popup_label.configure(text=content,wraplength=wrap)
-            self._popup.update_idletasks()
-            anchor=(self.widget.winfo_rootx()-self.root.winfo_rootx(),
-                    self.widget.winfo_rooty()-self.root.winfo_rooty(),
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            anchor=(self.widget.winfo_rootx()-rx,
+                    self.widget.winfo_rooty()-ry,
                     self.widget.winfo_width(),self.widget.winfo_height())
             if self.canvas_tag:
                 box = self.widget.bbox(self.canvas_tag)
@@ -207,6 +220,24 @@ class HoverHelp:
                     return
                 anchor = (round(anchor[0]+box[0]-x0), round(anchor[1]+box[1]-y0),
                           box[2]-box[0], box[3]-box[1])
+            work = monitor_work_area(self.root, point=(round(rx+anchor[0]+anchor[2]/2),
+                                                      round(ry+anchor[1]+anchor[3]/2)))
+            bounds = visible_client((rx,ry),(width,height),work)
+            if not bounds:
+                self.dismiss()
+                return
+            max_wrap = max(1,bounds[2]-bounds[0]-30)
+            wrap = min(int(340*scale), max_wrap)
+            self._popup_label.configure(text=content,wraplength=wrap)
+            if self._popup_title is not None:
+                self._popup_title.configure(wraplength=wrap)
+            self._popup.update_idletasks()
+            if self._popup.winfo_reqheight()>bounds[3]-bounds[1] and wrap<max_wrap:
+                # Short windows can show a wide, shallower card instead.
+                self._popup_label.configure(wraplength=max_wrap)
+                if self._popup_title is not None:
+                    self._popup_title.configure(wraplength=max_wrap)
+                self._popup.update_idletasks()
             size=(self._popup.winfo_reqwidth(),self._popup.winfo_reqheight())
             x,y=beside(anchor,bounds,size,max(8,int(10*scale)))
             self._popup.place(x=x,y=y)

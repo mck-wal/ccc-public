@@ -1,6 +1,6 @@
 """Position CCC-created windows on their owner's monitor before first show."""
 
-def monitor_work_area(parent):
+def monitor_work_area(parent, *, point=None):
     """Get the real monitor work area, excluding the Windows taskbar."""
     if parent.tk.call("tk", "windowingsystem") == "win32":
         from ctypes import WinDLL, Structure, POINTER, byref, sizeof, wintypes
@@ -16,7 +16,13 @@ def monitor_work_area(parent):
         get_monitor_info = user32.GetMonitorInfoW
         get_monitor_info.argtypes = (wintypes.HANDLE, POINTER(MonitorInfo))
         get_monitor_info.restype = wintypes.BOOL
-        monitor = monitor_from_window(parent.winfo_id(), 2)  # nearest
+        if point is None:
+            monitor = monitor_from_window(parent.winfo_id(), 2)  # nearest
+        else:
+            monitor_from_point = user32.MonitorFromPoint
+            monitor_from_point.argtypes = (wintypes.POINT, wintypes.DWORD)
+            monitor_from_point.restype = wintypes.HANDLE
+            monitor = monitor_from_point(wintypes.POINT(*point), 2)
         info = MonitorInfo()
         info.size = sizeof(info)
         if monitor and get_monitor_info(monitor, byref(info)):

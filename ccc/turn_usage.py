@@ -2,6 +2,10 @@
 import json
 import os
 import re
+try:
+    from .usage_scope import fingerprint,MAX_SIGNATURES
+except ImportError:  # standalone accounting reader
+    from usage_scope import fingerprint,MAX_SIGNATURES
 from datetime import datetime
 
 _KEYS = ('input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'total_tokens')
@@ -167,6 +171,9 @@ class _Parser:
         self.include_recorded=include_recorded
         self.last=dict.fromkeys(_KEYS,0) if head else None
         self.active=self.baseline=self.final=self.model=None
+        self.scoped=False
+        self.marks=set()
+        self.missing=False
         self.seen=set()
         self.valid=False
 
@@ -194,6 +201,8 @@ class _Parser:
         p=event.get("payload")
         if not isinstance(p,dict):
             return None
+        if event.get("type")=="session_meta" and "account_scoped" in p:
+            self.scoped=True
         if event.get("type")=="turn_context" and self.active and p.get("turn_id")==self.active:
             value=p.get("model")
             if isinstance(value,str) and value.strip() and len(value)<=200:
@@ -208,6 +217,8 @@ class _Parser:
             self.active=tid if self.valid else ""
             if self.valid:
                 self.seen.add(tid)
+            self.marks=set()
+            self.missing=False
             self.baseline=self.last
             self.final=self.model=None
         elif kind=="token_count":
@@ -223,6 +234,15 @@ class _Parser:
             current={k:counters[k] for k in _KEYS}
             if self.last and any(current[k]<self.last[k] for k in _KEYS):
                 self.valid=False
+            if self.active and self.last!=current:
+                mark=fingerprint(p.get("rate_limits"))
+                if mark:
+                    if len(self.marks)<MAX_SIGNATURES or mark in self.marks:
+                        self.marks.add(mark)
+                    else:
+                        self.missing=True
+                else:
+                    self.missing=True
             self.last=current
             if self.active:
                 self.final=current
@@ -236,6 +256,8 @@ class _Parser:
                 values={k:self.final[k]-self.baseline[k] for k in _KEYS}
                 if min(values.values())>=0:
                     _timing(p,values)
+                    if self.scoped or self.marks:
+                        values["quota_marks"]=[] if self.missing else sorted(self.marks)
                     if self.model:
                         values["model"]=self.model
                     if self.include_recorded:

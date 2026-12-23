@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from .clock_ui import format_dt, format_ts
+from .radar_holidays import holiday_row
 from .radar_spacing import merge_calendar_history, public_reset_spacing_90d
 from math import ceil, isfinite
 from statistics import median
@@ -22,7 +23,7 @@ STATES = {"announced":"已预告", "confirmed":"已确认", "cancelled":"已取�
           "signal":"待核实", "rescheduled":"已改期", "updated":"已更新"}
 KFILTER = ("全部", "官方", "本机", "第三方")
 HELP = ("所有时间使用北京时间。预告不等于本机到账；普通窗口到期、获得重置卡均不是临时自动重置。"
-        "预测只针对未来 24 小时／7 天的临时自动重置，不驱动续作。")
+        "面板中的 24／48 小时概率来自第三方。节日观察只是日历提示，不参与概率、90 天统计、通知或续作。")
 def _scalar(value):
     return str(value).strip() if isinstance(value,(str,int,float)) and not isinstance(value,bool) else ""
 
@@ -221,7 +222,7 @@ def calendar_view(view, now=None):
 class RadarPanel(ttk.Frame):
     """Calendar-first, read-only radar. UI callbacks never perform networking."""
     COLORS={"reset":"#67d7aa","preview":"#efbc75","expected":"#efbc75",
-            "card":"#bea3f2","local":"#88b7ed"}
+            "card":"#bea3f2","local":"#88b7ed","holiday":"#e6aacb"}
 
     def __init__(self,parent,on_refresh=None,on_notify_changed=None):
         import calendar
@@ -242,7 +243,7 @@ class RadarPanel(ttk.Frame):
         summary.columnconfigure((0,1,2),weight=1,uniform="radar-summary")
         for i,(key,title) in enumerate((("forecast","下一次临时重置"),("latest","最近一次重置"),("odds","重置预测 · 第三方"))):
             box=tk.Frame(summary,bg="#20272e",padx=13,pady=8,highlightthickness=1,highlightbackground=LINE)
-            box.grid(row=0,column=i,sticky="nsew",padx=(0,8) if i==0 else (0,0))
+            box.grid(row=0,column=i,sticky="nsew",padx=(0,8) if i<2 else (0,0))
             tk.Label(box,text=title,bg="#20272e",fg=LABEL_INK,font=typefont("label"),anchor="w").pack(fill="x")
             label=tk.Label(box,bg="#20272e",fg=INK,font=(FONT,15,"bold"),anchor="w",justify="left")
             label.pack(fill="x")
@@ -267,7 +268,7 @@ class RadarPanel(ttk.Frame):
             self.month_buttons.append(b)
         from .hover_help import help_badge
         help_badge(toolbar,"重置雷达",
-                   "预告不代表你的账号已到账；预测为第三方估计。点有标记的日期查看来源。",
+                   "预告不代表你的账号已到账；概率为第三方估计。节日观察不是预告。点有标记的日期查看依据。",
                    background=PANEL).pack(side="right")
         ttk.Button(toolbar,text="来源与设置",command=self._help,style="Quiet.TButton").pack(side="right",padx=5)
         if callable(on_refresh):
@@ -276,7 +277,7 @@ class RadarPanel(ttk.Frame):
         self.notify=tk.BooleanVar(self,value=False)
         self.legend=ttk.Frame(self)
         self.legend.grid(row=2,column=0,sticky="ew",pady=(0,6))
-        for k,word in (("reset","重置"),("preview","预告"),("card","发卡"),("local","本机")):
+        for k,word in (("reset","重置"),("preview","预告"),("card","发卡"),("local","本机"),("holiday","节日观察")):
             ttk.Label(self.legend,text="● "+word,foreground=self.COLORS[k]).pack(side="left",padx=(0,14))
         ttk.Label(self.legend,text="北京时间",foreground=SOFT).pack(side="right")
         self.gridview=tk.Frame(self,bg=LINE)
@@ -356,7 +357,7 @@ class RadarPanel(ttk.Frame):
         grid.extend(last+timedelta(days=i) for i in range(1,43-len(grid)))
         for cell,day in zip(self.cells,grid):
             active=day.month==self.month
-            rows=self.events.get(day,[]) if active else []
+            rows=self._day_rows(day) if active else []
             kinds=list(dict.fromkeys(r[0] for r in rows))
             names=list(dict.fromkeys(r[1] for r in rows))
             today=day==self.today
@@ -379,21 +380,27 @@ class RadarPanel(ttk.Frame):
         self.selected=day
         self._draw()
 
+    def _day_rows(self,day):
+        # Only compose annotations at paint/read time; real events win on busy days.
+        rows=self.events.get(day,[])
+        holiday=holiday_row(day)
+        return [*rows,holiday] if holiday else rows
+
     def _day_line(self):
-        rows=self.events.get(self.selected,[])
+        rows=self._day_rows(self.selected)
         self.day_title.configure(text=self.selected.strftime("%m 月 %d 日"))
         self.detail.configure(text=" · ".join(dict.fromkeys(r[1] for r in rows)) if rows else "当天没有记录")
         self.link.configure(state="normal" if rows else "disabled")
 
     def _show_day(self):
         from .dialog_position import show_centered
-        rows=self.events.get(self.selected,[])
+        rows=self._day_rows(self.selected)
         if not rows: return
         win=tk.Toplevel(self)
         win.withdraw()
         owner=self.winfo_toplevel()
         win.transient(owner)
-        win.title(self.selected.isoformat()+" · 重置记录")
+        win.title(self.selected.isoformat()+" · 当天详情")
         box=ttk.Frame(win,padding=12)
         box.pack(fill="both",expand=True)
         view=tk.Text(box,wrap="word",height=12,padx=8,pady=5)
@@ -401,14 +408,14 @@ class RadarPanel(ttk.Frame):
         view.configure(yscrollcommand=bar.set)
         bar.pack(side="right",fill="y")
         view.pack(side="left",fill="both",expand=True)
-        for _,caption,e in rows:
+        for kind,caption,e in rows:
             row=_item(e,local=caption=="本机回升")
             labels=[x for x in (e.get("source_labels") or []) if x]
             evidence=" · "+" / ".join(labels) if labels else (" · 双源核对" if e.get("cross_checked") else "")
             view.insert("end",caption+" · "+row["title"]+evidence+"\n"+row["detail"]+"\n")
             if row["url"]:
                 tag=f"source-{view.index('end-1c')}"
-                view.insert("end","查看原文 ↗\n",(tag,))
+                view.insert("end","查看 2025 年活动原文 ↗\n" if kind=="holiday" else "查看原文 ↗\n",(tag,))
                 view.tag_configure(tag,foreground="#88b7ed",underline=True)
                 view.tag_bind(tag,"<Button-1>",lambda _,u=row["url"]:webbrowser.open(u))
             source=trusted_source(e.get("secondary_url"))
@@ -436,11 +443,16 @@ class RadarPanel(ttk.Frame):
         ttk.Button(footer,text="关闭",command=win.destroy).pack(side="right")
         scroll,p,canvas=scroll_form(win)
         scroll.pack(fill="both",expand=True)
+        # Scale the reading measure with the fonts instead of wrapping 150–200%
+        # text inside a fixed 500-pixel dialog. The shared placer still clamps
+        # to this monitor and the scroll form handles short work areas.
+        preferred_width=max(500,round(5.8*win.winfo_fpixels("1i")))
+        measure=max(100,preferred_width-52)
         status=present(self.raw)["status"]
         for caption,style in ((HELP+"\n\n"+status,{}),
                               ("近 90 天平均间隔取自公开台账记录的实际完成时间；同一轮不重复计数，至少两次才计算。仅有确认登记日期、预告、重置卡和本机例行刷新不计入。来源可能漏记，均值不是下一次重置的预测。",{"foreground":"#a5b0b6"}),
                               ("概率来自 Reset Observatory，仅供参考；超过 6 小时不显示。",{"foreground":"#a5b0b6"})):
-            entry=ttk.Label(p,text=caption,wraplength=420,justify="left",**style)
+            entry=ttk.Label(p,text=caption,wraplength=measure,justify="left",**style)
             entry.pack(fill="x",pady=(0,8))
             wrap_to(entry,canvas,padding=28)
         ttk.Button(p,text="打开 CodexRadar",command=lambda:webbrowser.open("https://codexradar.com/en/#quota-reset")).pack(anchor="w")
@@ -449,5 +461,5 @@ class RadarPanel(ttk.Frame):
             ttk.Checkbutton(p,text="重置预告通知",variable=self.notify,
                             command=lambda:self.notify_callback(self.notify.get())).pack(anchor="w",pady=(6,0))
         win.bind("<Escape>",lambda _event:win.destroy())
-        show_centered(win,owner,(500,350),scroll=(p,canvas))
+        show_centered(win,owner,(preferred_width,350),scroll=(p,canvas))
         return win

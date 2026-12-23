@@ -261,7 +261,8 @@ class UsageOverviewScene:
     def _button(self, x, y, width, label, action, *, exact_action=None):
         tags = self._action(action, exact_action)
         self._rect(x, y, x+width, y+self._line+2, ACCENT_PANEL, BORDER, tags)
-        self._label(x+7, y+1, label, role="caption", ink=BLUE, limit=width-14, tags=tags)
+        self._label(x+width/2, y+(self._line+2)/2, label, role="caption", ink=BLUE,
+                    limit=width-14, anchor="center", tags=tags)
 
     def _paint_summary(self, hh, data, *_):
         summary, price, _, _, _, total = data
@@ -279,14 +280,24 @@ class UsageOverviewScene:
             elif i == 1:
                 tags = self._action(self.page._show_prices)
             self._rect(x, y, x+col, y+row_height, ACCENT_PANEL if i == 0 else CARD, BORDER, tags)
-            self._label(x+7, y+4, title, role="label", ink=LABEL_INK,
+            title_item = self._label(x+7, y+4, title, role="label", ink=LABEL_INK,
                         limit=col-14-(unit if i==1 else 0), tags=tags)
             if i == 1:
                 help_tags = self._action(self._fee_hint._show)
                 self._fee_action = help_tags[1]
                 help_tags += (self._fee_tag,)
-                self._rect(x+col-unit-4, y+2, x+col-3, y+unit+2, ACCENT_PANEL, BORDER, help_tags)
-                self._label(x+col-unit/2-4, y+2, "?", role="label", ink=BLUE, anchor="n", tags=help_tags)
+                # The hit area belongs to the heading, not the much taller
+                # amount row. Use the actual Tk text bbox at this DPI.
+                label_height = self._fonts["label"].metrics("linespace")
+                box = self.canvas.bbox(title_item) if title_item else None
+                cy = (box[1]+box[3])/2-self._y if box else y+4+label_height/2
+                hit = label_height + 4
+                right = box[2]-self._x if box else x+7
+                cx = min(x+col-hit/2-4, right+4+hit/2)
+                self._rect(cx-hit/2, cy-hit/2, cx+hit/2, cy+hit/2, CARD, tags=help_tags)
+                # An unboxed, centered glyph; a focus outline is drawn
+                # independently by _focus (keyboard users retain a large target).
+                self._label(cx, cy, "?", role="label", ink=BLUE, anchor="center", tags=help_tags)
                 for j, part in enumerate(lines):
                     self._label(x+7,y+(j+1)*unit+4,part,role="value",tags=tags+("ccc-fee-value",))
             else:

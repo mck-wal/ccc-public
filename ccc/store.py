@@ -100,6 +100,7 @@ class Store:
             self.db.execute("create index if not exists usage_attribution_thread on attribution(thread_id)")
             self.db.execute("""create table if not exists usage_owners(
                 thread_id text primary key, account_key text not null check(length(account_key) in (0,16)))""")
+            self.db.execute("create table if not exists turn_quota_marks(turn text primary key, marks text not null)")
             self.db.execute("create table if not exists turn_timing(turn text primary key,duration_ms integer,first_ms integer)")
             self.db.execute("create table if not exists usage_status(turn text primary key,outcome text not null)")
             self.db.execute("""create table if not exists wrap_receipts(
@@ -221,6 +222,7 @@ class Store:
             self.db.execute("""insert into samples(ts,five,week,five_reset,week_reset,account,pool)
                 select ts,five,week,five_reset,week_reset,?,? from samples_single_workspace""",(account,pool))
             self.db.execute("drop table samples_single_workspace")
+        self.db.execute("create index if not exists samples_reset_pair on samples(pool,five_reset,week_reset,account,ts)")
         for table in ("openings","restores"):
             fields={r[1] for r in self.db.execute(f"pragma table_info({table})")}
             for field,default in (("account",""),("pool","codex"),("plan","")):
@@ -530,11 +532,40 @@ class Store:
             return self.families.copy()
     def usage_rows(self,since=0):
         with self.lock:
-            return [dict(r,title=self.titles.get(r["thread_id"]) or r["title"]) for r in self.db.execute("""select u.*,m.thread_id,t.duration_ms,t.first_ms,
+            from .usage_scope import resolve
+            cache={}
+            scoped_threads={r[0] for r in self.db.execute("""select distinct a.thread_id
+                from turn_quota_marks q join attribution a on a.turn=q.turn""")}
+            result=[]
+            for r in self.db.execute("""select u.*,m.thread_id,t.duration_ms,t.first_ms,q.marks,
                 coalesce(m.role,'旧记录') role,coalesce(o.outcome,'unknown') usage_status
                 from usage u left join attribution m on u.turn=m.turn
                 left join usage_status o on u.turn=o.turn
-                left join turn_timing t on u.turn=t.turn where u.ts>=? order by ts desc""",(since,))]
+                left join turn_quota_marks q on u.turn=q.turn
+                left join turn_timing t on u.turn=t.turn where u.ts>=? order by ts desc""",(since,)):
+                row=dict(r,title=self.titles.get(r["thread_id"]) or r["title"])
+                marks=row.pop("marks")
+                if marks is not None:
+                    row["turn_account_key"]=resolve(self.db,marks,cache)
+                elif row["thread_id"] in scoped_threads:
+                    # An unreplayed legacy sibling in a workspace-aware thread
+                    # cannot inherit the thread creator as its billing workspace.
+                    row["turn_account_key"]=""
+                result.append(row)
+            return result
+    def scope_permits_observation(self,tid,turn,account,marks):
+        """A statistical veto for ambiguous dual-ID logs; never permission to send."""
+        from .usage_scope import resolve,encode
+        with self.lock:
+            row=self.db.execute("""select q.marks from turn_quota_marks q join attribution a
+                on a.turn=q.turn where q.turn=? and a.thread_id=?""",(turn,tid)).fetchone()
+            if not account:
+                return False
+            if row:
+                return resolve(self.db,row[0],{})==account
+            # The scheduler still works when optional token collection is off.
+            observed=tuple(marks or ())
+            return bool(observed) and resolve(self.db,encode(observed),{})==account
     def workspace_usage(self,since=0,*,account=None):
         """Only positively attributed rows can be paired with a workspace's quota."""
         from .account_stats import _thread_identity
@@ -546,7 +577,8 @@ class Store:
                 return rows
             owners={r[0] for r in self.db.execute(
                 "select thread_id from usage_owners where account_key=? and account_key<>''",(key,))}
-            return [r for r in rows if _thread_identity(r.get("thread_id")) in owners]
+            return [r for r in rows if (bool(key) and r["turn_account_key"]==key
+                    if "turn_account_key" in r else _thread_identity(r.get("thread_id")) in owners)]
     def _remember_owner_keys(self,rows):
         # A verified disagreement is sticky for offline attribution. A live
         # positive owner still wins in the current index view.
@@ -654,6 +686,7 @@ class Store:
                         pending.clear()
                 if verified:
                     self._usage_status(turn,data)
+                    self._quota_marks(turn,data)
                 self._insert_batch(tid,model,role,pending)
                 pending.clear()
             self._insert_batch(tid,model,role,pending)
@@ -663,6 +696,14 @@ class Store:
         for turn,data in rows:
             self._usage(dict(thread_id=tid,turn_id=turn,model=model,
                             title=role+" "+tid[-8:],role=role),data)
+    def _quota_marks(self,turn,data):
+        if "quota_marks" in data:
+            from .usage_scope import encode
+            value=encode(data["quota_marks"])
+            self.db.execute("""insert into turn_quota_marks values(?,?)
+                on conflict(turn) do update set marks='[]'
+                where turn_quota_marks.marks<>excluded.marks and turn_quota_marks.marks<>'[]'""",
+                (turn,value))
     def _usage_status(self,turn,data):
         outcome=data.get("usage_status")
         if outcome in ("completed","failed","aborted"):
@@ -677,6 +718,7 @@ class Store:
             self.db.execute("""insert or ignore into usage values(?,?,?,?,?,?,?,?,?)""",
                 (j["turn_id"],j["title"],data.get("model") or j["model"],int(data.get("completed_at") or j.get("ts") or time.time()),*values))
             self._usage_status(j["turn_id"],data)
+            self._quota_marks(j["turn_id"],data)
             timing=[v if type(v) is int and 0<=v<2**63 else None
                     for v in (data.get("duration_ms"),data.get("first_ms"))]
             if any(v is not None for v in timing):

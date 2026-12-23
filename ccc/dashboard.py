@@ -115,6 +115,11 @@ class Navigation:
         self._notified_selection=None
         self._presented=None
         self._present_token=None
+        self._accent_token=None
+        # Tk timers are interpreter-wide, but Python registers the callable
+        # on the widget invoking after(). Keep these on the toplevel that
+        # cancels pending work at shutdown (rather than on a child frame).
+        self._clock=root.winfo_toplevel()
         self._button_appearance={}
         rail=tk.Frame(root,bg=RAIL,padx=10,pady=11)
         rail.pack(side="left",fill="y")
@@ -231,15 +236,38 @@ class Navigation:
         self._schedule_present()
 
     def _stop_present(self,event):
-        if event.widget is self.host and self._present_token is not None:
-            self.host.after_cancel(self._present_token)
-            self._present_token=None
+        if event.widget is self.host:
+            self._cancel_accent()
+            if self._present_token is not None:
+                self._clock.after_cancel(self._present_token)
+                self._present_token=None
+
+    def _cancel_accent(self):
+        if self._accent_token is not None:
+            self._clock.after_cancel(self._accent_token)
+            self._accent_token=None
+
+    def _accent_in(self, page):
+        """Light up only the selected rail marker. Never move or blend a page."""
+        self._cancel_accent()
+        from .ui_style import motion_allowed
+        if not motion_allowed(self.host) or not self.host.winfo_viewable():
+            return
+        shades=("#36516b","#506e91","#688ebc",BLUE)
+        def frame(i):
+            self._accent_token=None
+            if self.active is not page:
+                return
+            self.indicators[page].configure(bg=shades[i])
+            if i+1<len(shades):
+                self._accent_token=self._clock.after(24,lambda:frame(i+1))
+        frame(0)
 
     def _schedule_present(self):
         if self._notified_selection==self.select() and self._presented is self.active:
             return
         if self._present_token is None:
-            self._present_token=self.host.after_idle(self._present)
+            self._present_token=self._clock.after_idle(self._present)
 
     def _present(self):
         self._present_token=None
@@ -254,6 +282,8 @@ class Navigation:
             if old is not None:
                 old.place_forget()
             self._presented=chosen
+            if old is not None:
+                self._accent_in(chosen)
         if current!=self._notified_selection:
             self._notified_selection=current
             self.on_change()

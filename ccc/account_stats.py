@@ -85,7 +85,7 @@ def combine_usage(rows, owners, extra_rows=()):
                 key = item.get("account_key") or ""
             else:
                 thread_id = item.get("thread_id")
-                key = owner_by_thread.get(_thread_identity(thread_id), "")
+                key = item.get("turn_account_key", owner_by_thread.get(_thread_identity(thread_id), ""))
                 if is_complete_turn(item):
                     anon_key = anonymous_turn_key(thread_id, item.get("turn") or item.get("turn_id"))
                     if anon_key is not None:

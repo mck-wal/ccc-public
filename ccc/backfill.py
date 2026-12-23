@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from threading import Lock
+from . import rollout_identity
 
 
 def source(kind, model):
@@ -15,11 +16,7 @@ def source(kind, model):
 
 
 def _thread_filename_matches(name, thread_id, suffix):
-    expected = thread_id + suffix
-    if not name.endswith(expected):
-        return False
-    prefix = name[:-len(expected)]
-    return not prefix or prefix.endswith("-")
+    return rollout_identity.matches(name,thread_id,suffix)
 
 
 def _session_file(watch, raw, thread_id, archived):
@@ -51,7 +48,8 @@ def _session_file(watch, raw, thread_id, archived):
         resolved = candidate.resolve(strict=True)
         if (root.parent != home or not resolved.is_file()
                 or not resolved.is_relative_to(root)
-                or not _thread_filename_matches(resolved.name, thread_id, ".jsonl.zst")):
+                or not _thread_filename_matches(resolved.name, thread_id, ".jsonl.zst")
+                or not rollout_identity.verified(watch,resolved,thread_id)):
             return None
         return resolved
     except (OSError, ValueError, TypeError, RuntimeError):
@@ -85,13 +83,15 @@ class Backfill:
                 self.job = None
 
     @staticmethod
-    def _rows(watch, owner, since):
+    def _rows(watch, owner, since, store):
         uri = (watch.home / "state_5.sqlite").as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
-            return db.execute("""select id,thread_source,rollout_path,model,archived from threads
-                where creator_account_id=? and updated_at>=? and
+            from .metric_scope import scope
+            clause,params=scope(db,store,owner)
+            return db.execute(f"""select id,thread_source,rollout_path,model,archived,creator_account_id from threads
+                where {clause} and updated_at>=? and
                 (thread_source is null or thread_source in ('user','agent_created_thread','subagent'))
-                order by updated_at desc,id""", (owner, since)).fetchall()
+                order by updated_at desc,id""", (*params, since)).fetchall()
 
     def step(self, store, watch, owner):
         with self.lock:
@@ -103,12 +103,12 @@ class Backfill:
                 raise PermissionError
             if 'rows' not in job:
                 job['owner'] = owner
-                job['rows'] = self._rows(watch, owner, job['since'])
+                job['rows'] = self._rows(watch, owner, job['since'],store)
             rows = job['rows']
             i = job['index']
             batch = {}
             if i < len(rows):
-                tid, kind, raw, model, archived = rows[i]
+                tid, kind, raw, model, archived, created_in = rows[i]
                 path = _session_file(watch, raw, tid, archived == 1)
                 try:
                     if path and isinstance(model, str) and model:
@@ -128,7 +128,7 @@ class Backfill:
                     def count():
                         return store.db.execute('select count(*) from usage').fetchone()[0]
                     before = count()
-                    store.record_batch(tid, model, source(kind, model), batch, verified_owner=owner)
+                    store.record_batch(tid, model, source(kind, model), batch, verified_owner=created_in)
                     job['added'] += count() - before
                 job['index'] = i
                 more = i < len(rows)

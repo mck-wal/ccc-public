@@ -8,6 +8,7 @@ from .catalog import model_route
 from . import native_sections, owner_queue, desktop_presence
 from .detect import Watch
 from .workspaces import WorkspaceError, reconcile_login, verify_bound_user, restriction
+from .quota import QuotaAccountChanged
 from .store import DEFAULT, TRACKING_CONFLICT, TRACKING_NOTES
 from .sessions import _turn_status
 from .window_change import describe
@@ -371,8 +372,9 @@ class Engine:
                 and acct==old.get("account") and q["pool"]==old.get("pool")
                 and old.get("state")=="blocked" and q.get("state") in ("active","idle")
                 and isinstance(previous_at,(int,float)) and 0<=now-previous_at<=43200
-                and any(_quota_percent(old.get(k))==100 and _quota_percent(q.get(k)) is not None
-                        and q[k]<100 for k in ("five_used","week_used"))):
+                and (old.get("workspace_cap_blocked") is True
+                     or any(_quota_percent(old.get(k))==100 and _quota_percent(q.get(k)) is not None
+                            and q[k]<100 for k in ("five_used","week_used")))):
             changes["resume_probe"]={"account":acct,"pool":q["pool"],"until":now+300}
             self.watch.official_checked.clear()
             self.watch.official_retry_at=0
@@ -1154,7 +1156,7 @@ class Engine:
                 from .quota import read_for_dispatch
                 q=read_for_dispatch(rpc,s.get("pool"),owner)
                 if q.get("account")!=j["account"] or q.get("pool")!=s.get("pool"):
-                    raise PermissionError("提交前 Codex 账户或额度池已变更")
+                    raise WorkspaceError("提交前 Codex 账户或额度池已变更")
             else:
                 q=self.probe(rpc)
                 dispatch_owner=self.owner
@@ -1175,6 +1177,10 @@ class Engine:
             if not tid:
                 if j["account"]!=s.get("account"):
                     raise SubmissionPaused
+                if s.get("profile_user"):
+                    # thread/start itself creates persistent state. Check the present
+                    # desktop login before creating, not merely before the first turn.
+                    self._confirm_current_login(dispatch_owner)
                 safe=False
                 phase="creating"
                 def created(new_id):
@@ -1348,7 +1354,7 @@ class Engine:
         except DeadlineReached:
             s.change(jid,"sending",state="pause",note="已过最迟提交时间，请编辑后重新排队")
             s.log(f"#{jid} 超时暂停，未提交新轮次")
-        except WorkspaceError:
+        except (WorkspaceError,QuotaAccountChanged):
             self.wake(force=True)
             if phase=="sending" or s.receipt_status(jid):
                 s.change(jid,"sending",state="check",note="提交期间工作区变化，等待原工作区核对回执，不重发")

@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from .paths import same_path
+from . import rollout_identity
 
 _RECENT_OFFICIAL_SECONDS = 30 * 60
 _RECOVERY_OFFICIAL_SECONDS = 6 * 60 * 60
@@ -14,7 +15,7 @@ _RECOVERY_OFFICIAL_SECONDS = 6 * 60 * 60
 def epoch(v):
     return type(v) is int and 946684800<=v<4102444800
 
-def candidate(file, since, network_since=None, details=False, include_window=False):
+def candidate(file, since, network_since=None, details=False, include_window=False, *, scope_marks=None):
     from .sessions import _error_code,failure_kind
     with file.open("rb") as f:
         f.seek(max(0,os.fstat(f.fileno()).st_size-262144))
@@ -26,7 +27,8 @@ def candidate(file, since, network_since=None, details=False, include_window=Fal
     end=None
     buckets={}
     for raw in reversed(block.splitlines()):
-        if b'"event_msg"' not in raw and b'"response_item"' not in raw:
+        if (b'"event_msg"' not in raw and b'"response_item"' not in raw
+                and (scope_marks is None or b'"turn_context"' not in raw)):
             continue
         try:
             evt=json.loads(raw)
@@ -39,6 +41,9 @@ def candidate(file, since, network_since=None, details=False, include_window=Fal
             return
         if evt.get("type")=="response_item" and end is None and p.get("role")=="user":
             return
+        if (scope_marks is not None and end and evt.get("type")=="turn_context"
+                and p.get("turn_id") not in (None,end.get("turn_id"))):
+            break
         if evt.get("type")!="event_msg":
             continue
         kind=p.get("type")
@@ -65,6 +70,11 @@ def candidate(file, since, network_since=None, details=False, include_window=Fal
         elif kind=="token_count" and (lim:=p.get("rate_limits")):
             if not isinstance(lim,dict):
                 continue
+            if scope_marks is not None and lim.get("limit_id")=="codex":
+                from .usage_scope import fingerprint,MAX_SIGNATURES
+                mark=fingerprint(lim)
+                if len(scope_marks)<=MAX_SIGNATURES:
+                    scope_marks.add(mark)
             key=lim.get("limit_id")
             if isinstance(key,str) and key and (lim.get("primary") or lim.get("secondary")):
                 buckets.setdefault(key,lim)
@@ -114,8 +124,8 @@ class Watch:
                     continue
                 if root.parent!=home:
                     continue
-                if (path.is_relative_to(root) and path.name.endswith(tid+".jsonl")
-                        and path.is_file() and path.samefile(raw)):
+                if (path.is_relative_to(root) and rollout_identity.matches(path.name,tid,".jsonl")
+                        and path.is_file() and path.samefile(raw) and rollout_identity.verified(self,path,tid)):
                     return path
         except (OSError,ValueError,TypeError,RuntimeError):
             pass
@@ -167,9 +177,11 @@ class Watch:
         agents=int(store.get("measure_agents"))
         user_since=store.get("users_since") or since
         with closing(sqlite3.connect((self.home/"state_5.sqlite").as_uri()+"?mode=ro",uri=True,timeout=1)) as conn:
+            from .metric_scope import scope
+            clause,params=scope(conn,store,owner)
             try:
                 names={tid:name[:160] for tid,name in conn.execute(
-                    "select id,name from threads where creator_account_id=? and name is not null",(owner,))
+                    f"select id,name from threads where {clause} and name is not null",params)
                     if isinstance(name,str) and name.strip()}
                 families=dict(conn.execute("""select e.child_thread_id,e.parent_thread_id
                     from thread_spawn_edges e join threads c on e.child_thread_id=c.id
@@ -182,16 +194,16 @@ class Watch:
                 store.titles,store.families=names,families
             columns={row[1] for row in conn.execute("pragma table_info(threads)")}
             archived_expr="archived" if "archived" in columns else "NULL"
-            rows=conn.execute(f"""select id,thread_source,updated_at_ms,rollout_path,model,{archived_expr}
-                from threads where creator_account_id=? and updated_at>=?
+            rows=conn.execute(f"""select id,thread_source,updated_at_ms,rollout_path,model,{archived_expr},creator_account_id
+                from threads where {clause} and updated_at>=?
                 and ((? and thread_source in ('subagent','agent_created_thread'))
                     or (? and (thread_source is null or thread_source='user')))
-                order by updated_at desc limit 250""",(owner,min(since,user_since),agents,users)).fetchall()
+                order by updated_at desc limit 250""",(*params,min(since,user_since),agents,users)).fetchall()
         # Do not let four continuously active threads starve all other workers.
         first=next((i+1 for i,r in enumerate(rows) if r[0]==self.metrics_cursor),0)
         rows=rows[first:]+rows[:first]
         remaining=4
-        for tid,kind,stamp,raw,model,archived in rows:
+        for tid,kind,stamp,raw,model,archived,created_in in rows:
             start=user_since if kind in (None,"user") else since
             if not raw or not model or self.measured.get(tid)==(stamp,start):
                 continue
@@ -221,7 +233,7 @@ class Watch:
                 eligible={turn:data for turn,data in batch.items()
                           if data.get("completed_at",-1)>=start}
                 if eligible:
-                    store.record_batch(tid,model,role,eligible,verified_owner=owner)
+                    store.record_batch(tid,model,role,eligible,verified_owner=created_in)
                 if done:
                     self.measured[tid]=(stamp,start)
                 else:
@@ -331,9 +343,16 @@ class Watch:
                            and now-self.official_checked.get(tid,0)>=300)
                 result=None
                 if self.seen.get(tid)!=key or retry_due:
-                    result=candidate(file,since,network_since,include_window=True)
+                    dual=bool(rollout_identity.dual(file.name))
+                    marks=set() if dual else None
+                    result=candidate(file,since,network_since,include_window=True,scope_marks=marks)
                     if result:
                         turn,due,network,window,earliest=result
+                        # A multi-session file may outlive the workspace in which it was
+                        # created. Keep the native owner checks and never reroute a job
+                        # using accounting evidence. An ambiguous/newly parsed turn waits.
+                        if dual and not store.scope_permits_observation(tid,turn,account,marks):
+                            continue
                         jid=store.add(title or "原会话 "+tid[-8:],"",cwd,model,effort,thread_id=tid,
                                       turn_id=turn,due=due,account=account,network=network,
                                       quota_hint=(window,earliest) if window else None,
@@ -400,6 +419,9 @@ class Watch:
                         continue
                     if not turn.strip():
                         continue
+                    if (rollout_identity.dual(file.name) and not store.scope_permits_observation(
+                            tid,turn,account,_target_marks(file,turn))):
+                        continue
                     if exact_turn is not None:
                         if turn!=exact_turn:
                             continue
@@ -419,6 +441,44 @@ class Watch:
                         store.log(f"已通过官方最新轮次只读核验额度中断 #{jid}")
         except Exception:
             self.official_retry_at=now+300
+
+def _target_marks(file,turn):
+    """Read only this exact terminal/active turn in the bounded latest tail.
+    Used as a veto alongside independent native owner, latest-turn and job checks.
+    A thin log with neither the matching boundary nor local counters is not proof.
+    """
+    from .usage_scope import fingerprint,MAX_SIGNATURES
+    with file.open("rb") as stream:
+        stream.seek(max(0,os.fstat(stream.fileno()).st_size-262144))
+        if stream.tell():
+            stream.readline()
+        lines=stream.read(262144).splitlines()
+    marks=set()
+    matched=False
+    for line in reversed(lines):
+        if b'"event_msg"' not in line and b'"turn_context"' not in line:
+            continue
+        try:
+            e=json.loads(line)
+        except (ValueError,RecursionError):
+            break
+        if not isinstance(e,dict) or not isinstance(p:=e.get("payload"),dict):
+            continue
+        typ=e.get("type")
+        k=p.get("type") if typ=="event_msg" else typ
+        if k in ("task_complete","turn_aborted","task_started","turn_context"):
+            if p.get("turn_id")!=turn:
+                break
+            matched=True
+            if k=="task_started":
+                break
+        elif k=="token_count":
+            lim=p.get("rate_limits")
+            if isinstance(lim,dict) and lim.get("limit_id")=="codex":
+                marks.add(fingerprint(lim))
+                if len(marks)>MAX_SIGNATURES:
+                    return set()
+    return marks if matched else set()
 
 def _quota_schedule(snapshots, finished):
     """Treat rollout usage as a schedule hint, never as dispatch authorization."""

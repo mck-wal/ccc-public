@@ -17,6 +17,10 @@ _RESET_DRIFT_TOLERANCE_SECONDS = 5
 _INVALID = object()
 
 
+class QuotaAccountChanged(PermissionError):
+    """The read-only preflight could not confirm the job's original workspace."""
+
+
 def _unknown(pool):
     return {
         "account": None,
@@ -189,7 +193,7 @@ def read_for_dispatch(rpc, pool, expected_owner):
         raise PermissionError("Job account or quota pool has not been verified")
     reply=rpc.call(_RATE_LIMITS_READ, {"excludeResetCreditDetails": True})
     if not isinstance(reply,dict) or _text(reply.get("accountId"))!=expected_owner:
-        raise PermissionError("Job account changed while verifying quota")
+        raise QuotaAccountChanged("Job account changed while verifying quota")
     snap=_snapshot(reply,pool)
     account=hashlib.sha256(expected_owner.encode("utf-8")).hexdigest()[:16]
     if _blocked(snap):
@@ -243,7 +247,7 @@ def _result(account, pool, snapshot, state="unknown"):
         return _unknown(pool) | {"account": account}
     five = snapshot["five"]
     week = snapshot["week"]
-    return {
+    result = {
         "account": account,
         "pool": pool,
         "five_used": five["used"] if five is not None else None,
@@ -253,6 +257,13 @@ def _result(account, pool, snapshot, state="unknown"):
         "state": state,
         "retry_at": _retry_at(snapshot) if state == "blocked" else None,
     }
+    # Persist only a positive, typed billing block, not arbitrary backend text.
+    # Its removal can unblock Business even with both windows far below 100%.
+    if (state == "blocked" and (snapshot["spend_control"] is True
+            or snapshot["limit_type"] in ("workspace_member_credits_depleted",
+                                         "workspace_owner_credits_depleted"))):
+        result["workspace_cap_blocked"] = True
+    return result
 
 
 def _idle(first, second):

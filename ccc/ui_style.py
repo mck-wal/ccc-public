@@ -1,6 +1,18 @@
 """Small CCC UI primitives: shared hierarchy and locally drawn navigation icons."""
 import tkinter as tk
 
+
+def motion_allowed(widget):
+    """Honor Windows' client-area animation preference; fail quiet/static."""
+    if widget.tk.call("tk","windowingsystem") != "win32":
+        return False
+    try:
+        from ctypes import byref, c_int, windll
+        enabled = c_int()
+        return bool(windll.user32.SystemParametersInfoW(0x1042,0,byref(enabled),0) and enabled.value)
+    except (AttributeError,OSError):
+        return False
+
 SHORT={"自动开启用量":"开窗用量","任务中心":"任务","运行记录":"日志","更多工具":"工具"}
 PATHS={
  "概览": ["3,8 8,3 13,8 13,13 9,13 9,10 7,10 7,13 3,13 3,8"],
