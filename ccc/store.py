@@ -319,6 +319,28 @@ class Store:
         with self.lock:
             row=self.db.execute("select v from cfg where k=?",(k,)).fetchone()
             return json.loads(row[0]) if row else DEFAULTS[k]
+    def opening_work_at(self,account,pool,*,admit_at=None):
+        """Durable evidence of a business send *attempt*, never a quota receipt.
+        Keep one timestamp per verified workspace + pool, not one per queued job.
+        """
+        key="opening_work_v1:"+json.dumps([account,pool],separators=(",",":"))
+        with self.lock,self.db:
+            if not account or not pool or (account,pool)!=(self.get("account"),self.get("pool")):
+                return None
+            if admit_at is not None:
+                self.db.execute("insert or replace into cfg values(?,?)",(key,json.dumps(admit_at)))
+                return admit_at
+            row=self.db.execute("select v from cfg where k=?",(key,)).fetchone()
+            if row:
+                return json.loads(row[0])
+            # Also protect a native-queue handoff that predates this upgrade.
+            # Its original acceptance time is immutable; retry_at is NOT.
+            return self.db.execute("""select max(r.ts) from pending_receipts p
+                join restores r on r.rowid=p.restore_row
+                join jobs j on j.id=p.job
+                where j.state='check' and j.account=? and r.account=? and r.pool=?
+                and p.native_queue_id<>''""",(account,account,pool)).fetchone()[0]
+
     def set(self,**values):
         with self.lock,self.db:
             if "paused" in values and (not values["paused"] or "pause_until" not in values):

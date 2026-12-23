@@ -1,2 +1,2 @@
 """CCC local desktop controller."""
-__version__ = "0.52.36"
+__version__ = "0.52.37"

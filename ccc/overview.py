@@ -59,6 +59,8 @@ def opening_wait_caption(q, anchor, *, enabled, paused, now, diagnostics=None):
         return "提交结果待核对 · 暂不重复发送"
     phase = diagnostics.get("opening_phase")
     retry_at = diagnostics.get("opening_retry_at")
+    if phase == "work_wait":
+        return "等待业务任务的额度回读 · 未另发开窗请求"
     if phase == "retry" and type(retry_at) in (int, float) and 0 < retry_at - now <= 180:
         return "未开始计时 · 未提交，{} 秒后复查".format(max(1, int(retry_at - now + .999)))
     if phase == "preflight":

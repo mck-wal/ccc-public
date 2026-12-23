@@ -19,6 +19,9 @@ from .sessions import LoadInterrupted, ResumeQueueUnavailable
 ACTIVE_WRITER_RETRY_DELAYS=(5,10,20,40,80)
 ACTIVE_WRITER_RETRY_INTERVAL=180
 MAX_RESUMES_IN_FLIGHT=3
+# A submitted task may start its own 5h window before the quota endpoint
+# reports it. This is a grace interval, NOT evidence the window has opened.
+WORK_QUOTA_READBACK_GRACE=90
 
 
 def _new_lane():
@@ -192,7 +195,6 @@ class Engine:
         self._opening_retry_count=0
         self._opening_retry_due=None
         self._opening_status("", "")
-        self.opening_admitted_until=0
         self.business_admitted_until=0
         self.next_read=0
         self.next_scan=0
@@ -431,6 +433,13 @@ class Engine:
             self.next_read=now+60
         if observed_now:
             self._opening_status("confirmed","已从额度读数确认计时")
+        elif self._opening_phase=="work_wait":
+            if state in ("active","blocked"):
+                self._clear_opening_retry()
+                self._opening_status("","已确认窗口在用；未另发开窗请求" if observed_window(q)
+                                     else "额度受限；未另发开窗请求")
+            elif self._opening_retry_due is not None:
+                self.next_read=min(self.next_read,self._opening_retry_due)
         elif self._opening_phase=="retry":
             if state in ("active","blocked") or self.s.get("paused") or not self.s.get("timer"):
                 self._clear_opening_retry()
@@ -460,7 +469,7 @@ class Engine:
         self.external_cursor=self.tracking_cursor=0
         self.next_follow=self.next_scan=self.next_context=self.next_metrics=0
         self.next_opening=self.next_sections=self.next_catalog=0
-        self.opening_admitted_until=self.business_admitted_until=0
+        self.business_admitted_until=0
         self._clear_opening_retry()
         self._opening_status("","")
         if isinstance(self.watch,Watch):
@@ -509,7 +518,13 @@ class Engine:
             moved=owner_queue.confirmed_successor(rpc,job["thread_id"],job["turn_id"],observed)
         except (ValueError,OSError,RuntimeError):
             return False
-        return moved and self.s.external_resume(job,observed,current.get("status"))
+        if not moved:
+            return False
+        with self.s.lock:
+            stopped=self.s.external_resume(job,observed,current.get("status"))
+            if stopped and current.get("status") in ("running","completed"):
+                self._record_opening_work(job["account"],self.s.get("pool"))
+            return stopped
 
     def check_external_resumes(self,probe,q):
         """Read only a bounded set of already queued original sessions."""
@@ -638,9 +653,6 @@ class Engine:
             for job in selected:
                 if self.stop.is_set():
                     break
-                if self.now()<self.opening_admitted_until:
-                    self.next_read=min(self.next_read,self.opening_admitted_until)
-                    break
                 if bool(job.get("writer_retries"))==retries:
                     if self._async_jobs:
                         self._start_submission(job,self.owner)
@@ -738,11 +750,34 @@ class Engine:
         self.next_read=min(self.next_read,self.next_opening)
         self._opening_status("retry",detail,self.next_opening)
 
+    def _record_opening_work(self,account,pool):
+        # Only mark actual send boundaries/receipts, not selecting, scanning,
+        # retries that never sent, or merely seeing the same pending job.
+        with self.s.lock:
+            at=self.s.opening_work_at(account,pool,admit_at=self.now())
+            if at is not None:
+                self.business_admitted_until=at+3
+
+    def _work_readback_deadline(self,q,at):
+        mark=self.s.opening_work_at(q.get("account"),q.get("pool"))
+        return mark+WORK_QUOTA_READBACK_GRACE if type(mark) in (int,float) and 0<mark<=at else 0
+
+    def _wait_for_work_readback(self,detail,delay):
+        self.next_opening=self.now()+max(1,min(15,delay))
+        self._opening_retry_due=self.next_opening
+        self.next_read=min(self.next_read,self.next_opening)
+        self._opening_status("work_wait",detail,self.next_opening)
+
     def _maybe_open(self,probe,q):
         if (self._opening_thread is not None or self._opening_work is not None
                 or self.now()<self.next_opening
                 or self.s.get("paused") or not self.s.get("timer")
                 or self.stop.is_set() or not opening_can_reserve(self.s.get("last_anchor"),q,self.now())):
+            return
+        at=self.now()
+        until=self._work_readback_deadline(q,at)
+        if at<until:
+            self._wait_for_work_readback("业务任务正在提交或已进入原会话；等待额度回读，未另发开窗请求",until-at)
             return
         if self.now()<self.business_admitted_until:
             self.next_read=min(self.next_read,self.business_admitted_until)
@@ -834,6 +869,7 @@ class Engine:
         def before_send():
             nonlocal attempted_at
             read=reader or self.probe
+            read_started=self.now()
             latest=read(probe)
             # The scheduler already established idle. A contradictory, zero-use
             # final sample is not a receipt. Take at most ONE more independent
@@ -855,6 +891,18 @@ class Engine:
                 seen=self.s.get("last_anchor")
                 if latest.get("state")=="active":
                     raise OpeningDeferred("额度回读显示窗口正在计时；未另发开窗请求","")
+                # The scheduler may just have published a newer, positive read
+                # while our dedicated RPC was sampling. Do not let stale idle win.
+                peer=self.s.get("quota")
+                if (peer.get("account")==q["account"] and peer.get("pool")==q["pool"]
+                        and self.s.get("last_probe")>=read_started and peer.get("state") in ("active","blocked")):
+                    raise OpeningDeferred("最新额度回读显示窗口在用或额度受限；未另发开窗请求","",15)
+                if latest.get("state")=="idle":
+                    until=self._work_readback_deadline(q,at)
+                    first=latest.get("idle_observed_from",read_started)
+                    if until and (at<until or type(first) not in (int,float) or first<until):
+                        raise OpeningDeferred("业务任务正在提交或已进入原会话；等待重新核实空闲，未另发开窗请求",
+                                              "work_wait",max(1,until-at))
                 if at<self.business_admitted_until:
                     raise OpeningDeferred("刚有任务提交；未另发开窗请求，到时复查","retry",1)
                 if latest.get("state")=="blocked":
@@ -878,9 +926,6 @@ class Engine:
                 if seen and not seen.get("confirmed_reset") and _new_idle_cycle(seen,latest,at):
                     self.s.log("上次开窗请求已跨过完整五小时，仍记为未确认；已实测新窗口空闲，单独申请本轮计时")
                 self.pulse_in_flight=True
-                # Briefly let quota readings catch up with a just-issued
-                # opening. Never hold a business lane for the whole turn.
-                self.opening_admitted_until=at+3
                 self._clear_opening_retry()
                 self._opening_status("pending","已保留本次发送记录；尚未取得受理回执")
         try:
@@ -896,7 +941,9 @@ class Engine:
                 return None
             if attempted_at is None and isinstance(exc,OpeningDeferred):
                 self.s.log(str(exc))
-                if exc.phase=="retry":
+                if exc.phase=="work_wait":
+                    self._wait_for_work_readback(str(exc),exc.delay)
+                elif exc.phase=="retry":
                     self._retry_unsent_opening(str(exc),exc.delay)
                 else:
                     self._clear_opening_retry()
@@ -1288,7 +1335,7 @@ class Engine:
                         nonce=(s.prepare_receipt(jid,tid,j["turn_id"],text,native_queue=True)
                                if native_queue_attempt else s.prepare_receipt(jid,tid,j["turn_id"],text))
                     phase="sending"
-                    self.business_admitted_until=self.now()+3
+                    self._record_opening_work(j["account"],q["pool"])
                     return nonce
             rpc.before_turn=before_turn
             if j["kind"]=="resume":
@@ -1322,6 +1369,7 @@ class Engine:
                         raise
                     if not s.confirm_native_resume_queue(jid,tid,j["turn_id"],queue_id):
                         raise RuntimeError("native queue receipt could not be recorded")
+                    self._record_opening_work(j["account"],q["pool"])
                     s.log(f"#{jid} 续作提示词已交给 Codex 原会话队列，等待新轮次回执")
                     self.check_at=0
                     return
@@ -1330,9 +1378,9 @@ class Engine:
             else:
                 ref=self.sessions.send_new(rpc,tid,text,*opts)
             phase="sending"
-            self.business_admitted_until=self.now()+3
             if ref["thread_id"]!=tid or not ref["turn_id"] or ref["turn_id"]==j["turn_id"]:
                 raise ValueError("回执不匹配")
+            self._record_opening_work(j["account"],q["pool"])
             s.change(jid,"sending",state="running",turn_id=ref["turn_id"],sent=text,note="已收到运行回执")
             s.log(f"#{jid} 已收到新轮次标识")
             if new_appointment and j["title"]:
@@ -1676,6 +1724,8 @@ class Engine:
                 return False
             recovered=(self.s.reconcile(record,turn,now,interleaved=True) if interleaved
                        else self.s.reconcile(record,turn,now))
+            if recovered:
+                self._record_opening_work(record["account"],self.s.get("pool"))
         if recovered:
             note=("原会话先出现其他轮次；已核对随后出现的 CCC 回执，未重发" if interleaved
                   else "已找回提交回执，未重发")
