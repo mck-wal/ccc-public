@@ -2,9 +2,9 @@
   "schema": 1,
   "channel": "stable",
   "platform": "windows-x64",
-  "tag": "v0.52.32",
-  "asset_name": "CCC-0.52.32-Windows-x64.zip",
-  "asset_size": 15940471,
-  "sha256": "affa7d793a41ba0370cffc87463b4cacb0b4d6ba22db10a75cbe67a4f37ba5e0",
-  "notes": "- 新增编程、科学推理和综合指数。内置可离线阅读的 Epoch AI 快照，支持筛选、搜索、并排对比和手动刷新。\n\n## 模型天梯的数据来源\n\n- 编程为 [Epoch AI MirrorCode](https://epoch.ai/benchmarks/mirrorcode) 的长程程序复刻成绩，推理为 [GPQA Diamond](https://epoch.ai/benchmarks/gpqa-diamond) 的科学问答成绩。综合为 [Epoch Capabilities Index](https://epoch.ai/eci)，不是百分比。三者独立，不混排；模型版本、推理设置及日期不混同。缺测不计零。速度和成本没有同口径记录时显示为未提供。\n- 榜单打开时读取本地快照；只有手动点「更新榜单」才向 Epoch AI 请求公开数据。该请求不发送 Codex 数据、提示词、Token 日志或账户信息；数据源可看到普通网络连接信息。更新失败会保留原快照。\n- 数据归属 Epoch AI, *Capabilities & benchmarking*，[原始下载和引用](https://epoch.ai/benchmarks/use-this-data)，数据采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。CCC 转换了字段、排序、分档和部分单位；只使用其自产分数，不包含试题、逐题日志或第三方成绩。CCC 软件自身的限制不适用于这些 CC BY 4.0 数据。\n\n## 0.52.31 · 用量统计改为单画布滚动\n\n- 用量总览、图表、会话卡和轮次明细不再随滚轮搬动整页原生控件；改为在固定画布上绘制可见内容和少量预留行，复用已有画面，避免快滚时出现重复的旧文字和横条。\n- 保留筛选、导出、会话与费用明细，补齐快滚、反向滚、拖滚动条和展开明细的运动像素回归。修复高缩放、小窗口中日图的底部操作被挤掉的问题。\n- 仅改显示与交互，不改变 Token 统计口径、任务调度或历史数据。"
+  "tag": "v0.52.35",
+  "asset_name": "CCC-0.52.35-Windows-x64.zip",
+  "asset_size": 15999684,
+  "sha256": "9a46d2c7cacf0f5afd2f7617682dd1015d6709579b0eefca34a69dafa32c733e",
+  "notes": "· 工作区统计校正、节日观察和界面打磨\n\n- 支持新版双编号会话日志与压缩归档；通过会话索引身份核验。\n- 逐轮用量依据两个额度窗口的独立重置时间匹配工作区，证据冲突或不足保留未归属；统计信息不作为提交授权。\n- Business 点数与消费限制解除后可复查续作；切换工作区时未发送任务继续等待，回执不明不重发。\n- 圣诞节和元旦以节日观察标记显示，并链接 2025 年圣诞历史先例，不混入实际重置、统计和第三方预测。\n- 统一问号尺寸与居中、提示框防裁切、高 DPI 弹窗排版；导航指示条轻量渐亮，尊重系统减弱动画设置，不给滚动页面增加动画。"
 }
