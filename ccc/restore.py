@@ -51,8 +51,17 @@ def preview(store,filename):
         if not {"jobs","cfg","schedules","dependencies"}<=tables:
             raise ValueError("请选择含预约与依赖关系的 CCC 任务库备份。")
         account=db.execute("select v from cfg where k='account'").fetchone()
-        if not account or json.loads(account[0])!=owner:
+        if not account:
             raise ValueError("备份与当前账户不符。")
+        if json.loads(account[0])!=owner:
+            # A backup taken in Business can contain this user's Plus drafts.
+            # Only these drafts are eligible, even after the active login moves.
+            principal=db.execute("select v from cfg where k='profile_user'").fetchone()
+            if (not store.get("profile_user") or not principal
+                    or json.loads(principal[0])!=store.get("profile_user") or "workspaces" not in tables
+                    or not db.execute("select 1 from workspaces where account=? and pool=?",
+                                      (owner,store.get("pool"))).fetchone()):
+                raise ValueError("备份与当前账户不符。")
         total=db.execute("select count(*) from jobs").fetchone()[0]
         if total>20000:
             raise ValueError("任务库过大，无法在界面内预览。")

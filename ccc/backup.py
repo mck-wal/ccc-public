@@ -29,12 +29,16 @@ def before_upgrade(source):
             "five_before","five_after","week_before","week_after","five_reset_before","five_reset_after",
             "week_reset_before","week_reset_after","confirmed_at","confirmation","turn_status",
             "thread_id","turn_id","after_at"}
-        if previous_schema and resume_schema and required_opening<=opening_schema:
+        modern=previous_schema and resume_schema and required_opening<=opening_schema
+        if (modern and "workspaces" in tables and all(
+                {"account","pool","plan"}<={r[1] for r in db.execute(f"pragma table_info({table})")}
+                for table in ("samples","openings","restores"))):
             return None
-        backup_tag=("v049-opening" if previous_schema and resume_schema else
+        backup_tag=("v05234-workspaces" if modern else
+                    "v049-opening" if previous_schema and resume_schema else
                     "v048-resume" if previous_schema else "v040")
         if not any(db.execute("select 1 from "+name+" limit 1").fetchone()
-                   for name in ("jobs","cfg","usage","events") if name in tables):
+                   for name in ("jobs","cfg","usage","events","samples","openings","restores") if name in tables):
             return None
     for number in range(1,101):
         suffix="" if number==1 else f"-{number}"

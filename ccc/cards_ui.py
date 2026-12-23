@@ -317,7 +317,7 @@ def _rounded_rect(canvas, x1, y1, x2, y2, radius, **options):
     return canvas.create_polygon(points, smooth=True, splinesteps=12, **options)
 
 
-def _account_choice_pairs(rows, local_account_keys, current):
+def _account_choice_pairs(rows, local_account_keys, current, plans=None):
     """Return masked, unambiguous labels for current, local, unknown, and all views."""
     valid = re.compile(r"^[0-9a-fA-F]{16}$")
     keys = {row.get("account_key") for row in rows or ()
@@ -325,6 +325,8 @@ def _account_choice_pairs(rows, local_account_keys, current):
     keys.update(key for key in (local_account_keys or ())
                 if isinstance(key, str) and valid.fullmatch(key))
     current = current if isinstance(current, str) and valid.fullmatch(current) else ""
+    plans = plans or {}
+    keys.update(key for key in plans if isinstance(key,str) and valid.fullmatch(key))
     if current:
         keys.add(current)
     ordered = ([current] if current else [])
@@ -345,6 +347,9 @@ def _account_choice_pairs(rows, local_account_keys, current):
                  "未归属" if key == "" else
                  f"当前账号 · …{suffixes[key]}" if key == current else
                  f"账号 · …{suffixes[key]}")
+        if plans.get(key):
+            from .workspaces import label as workspace_label
+            label = ("当前 · " if key == current else "") + workspace_label(key, plans[key], keys)
         pairs.append((label, key))
     return pairs
 
@@ -472,6 +477,7 @@ class _CardsPage:
         self.account_key = "*"
         self.current_account = ""
         self._follows_current_account = False
+        self._initial_workspace = True
         self.account_choices = {}
         self.local_account_keys = set()
         self._account_ready = False
@@ -849,7 +855,7 @@ class _CardsPage:
         selector = tk.Frame(row, bg=BG)
         self.account_selector_row = selector
         self._account_filter_wrapped = None
-        tk.Label(selector, text="统计账号", bg=BG, fg=MUTED,
+        tk.Label(selector, text="统计工作区", bg=BG, fg=MUTED,
                  font=typefont("label")).pack(side="left", padx=(0, 8))
         self.account_var = tk.StringVar(master=self.page, value="本机全部")
         self.account_box = ttk.Combobox(
@@ -986,6 +992,7 @@ class _CardsPage:
         if key is None or key == self.account_key:
             return
         self.account_key = key
+        self._initial_workspace = False
         self._follows_current_account = bool(key and key == self.current_account)
         self.rows = select_usage(self.all_rows, key)
         self._rebuild_account_filters()
@@ -995,8 +1002,10 @@ class _CardsPage:
         self.render(reset=True)
 
     def _update_account_choices(self):
+        source=getattr(self,"store",None)
+        plans = source.workspace_plans() if hasattr(type(source),"workspace_plans") else {}
         pairs = _account_choice_pairs(
-            self.all_rows, self.local_account_keys, self.current_account
+            self.all_rows, self.local_account_keys, self.current_account, plans
         )
         self.account_choices = dict(pairs)
         self.account_box.configure(values=tuple(label for label, _key in pairs))
@@ -1403,6 +1412,8 @@ class _CardsPage:
             f"历史采样 {history_count:,} 次 · 最近 {_stamp(latest)}"
             if history_count else "暂无历史采样"
         )
+        if self.current_account and hasattr(type(self.store),"workspace_label"):
+            history_note = "当前 " + self.store.workspace_label(self.current_account) + " · " + history_note
         self.quota_history_label.configure(text=history_note)
         for key, item in self.quota_widgets.items():
             remaining = remaining_percent(self.quota, key)
@@ -2383,7 +2394,9 @@ class _CardsPage:
                     self.load_meter.configure(text=phases[(self._load_ticks//5)%3])
             self._snapshot_poll = self.page.after(60, self._finish_snapshot)
             return
-        if stage=="partial" and (self._snapshot_ready or self.account_key!="*"):
+        if stage=="partial" and (self._snapshot_ready or self.account_key!="*" or
+                getattr(self,"_initial_workspace",False) and hasattr(type(self.store),"workspace_plans")
+                and self.store.get("profile_user")):
             # Never replace a previous complete snapshot (or a selected user)
             # with partial, unfiltered data.
             self._snapshot_poll = self.page.after(45, self._finish_snapshot)
@@ -2419,6 +2432,10 @@ class _CardsPage:
             self.refresh()
 
     def _apply_snapshot(self, data):
+        if (hasattr(type(self.store),"workspace_plans") and self.store.get("profile_user")
+                and data.account and self.store.get("account")!=data.account):
+            self._snapshot_pending = True
+            return
         parents = self.parents if data.warnings[0] else data.parents
         history = self.history_rows if data.warnings[1] else data.history
         quota = self.quota if data.warnings[2] else data.quota
@@ -2426,6 +2443,10 @@ class _CardsPage:
         if not quota_status:
             self.current_account = data.account
         owners, _, partial, account_version = data.attribution
+        if (not partial and self.current_account and getattr(self,"_initial_workspace",False)
+                and hasattr(type(self.store),"workspace_plans") and self.store.get("profile_user")):
+            self._follows_current_account = True
+            self._initial_workspace = False
         self._account_loading_seen = False
         self.local_account_keys = set(owners.values()) if owners else set()
         self._account_ready = not partial
@@ -2435,7 +2456,7 @@ class _CardsPage:
             "normal" if _account_export_ready(not partial, partial, owners, self.account_key) else "disabled"
         ))
         signature = (data.row_signature,tuple(sorted(parents.items())),account_version,
-                     self.current_account, local_day(datetime.now().timestamp()))
+                     self.current_account, (quota or {}).get("plan"), local_day(datetime.now().timestamp()))
         self.parents = parents
         if signature != self.usage_signature:
             self.all_rows = data.combined

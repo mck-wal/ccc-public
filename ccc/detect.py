@@ -83,6 +83,7 @@ class Watch:
         self.measured={}
         self.usage_cursors={}
         self.metrics_owner=None
+        self.profile_user=""
         self.metrics_cursor=None
         self.follow_cache={}
         self.context_cache={}
@@ -257,7 +258,13 @@ class Watch:
         return ""
     def permissions(self,tid,owner):
         with closing(sqlite3.connect((self.home/"state_5.sqlite").as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
-            row=db.execute("select sandbox_policy,approval_mode from threads where id=? and creator_account_id=? and archived=0",(tid,owner)).fetchone()
+            creator="creator_user_id" if self.profile_user else "NULL"
+            row=db.execute(f"select sandbox_policy,approval_mode,{creator} from threads where id=? and creator_account_id=? and archived=0",(tid,owner)).fetchone()
+        if self.profile_user and row:
+            from .workspaces import user_key
+            if user_key(row[2])!=self.profile_user:
+                raise PermissionError("无法确认原会话的登录用户")
+        row=row[:2] if row else None
         if not row or not all(row):
             raise PermissionError("会话不属于当前账户或缺少权限记录")
         return row
@@ -299,13 +306,17 @@ class Watch:
             columns={row[1] for row in conn.execute("pragma table_info(threads)")}
             evidence=("sandbox_policy,approval_mode"
                       if {"sandbox_policy","approval_mode"} <= columns else "NULL,NULL")
-            rows=conn.execute(f"""select id,rollout_path,cwd,model,reasoning_effort,updated_at_ms,name,updated_at,{evidence}
+            creator="creator_user_id" if "creator_user_id" in columns else "NULL"
+            rows=conn.execute(f"""select id,rollout_path,cwd,model,reasoning_effort,updated_at_ms,name,updated_at,{evidence},{creator}
             from threads where archived=0 and source='vscode' and model_provider='openai'
             and creator_account_id=? and updated_at>=? and thread_source in ('user','agent_created_thread')
             and model like 'gpt-%' order by updated_at desc""",(owner,int(since))).fetchall()
         active={}
         fallback=[]
-        for tid,raw,cwd,model,effort,stamp,title,updated,policy,approval in rows:
+        from .workspaces import user_key
+        for tid,raw,cwd,model,effort,stamp,title,updated,policy,approval,user in rows:
+            if self.profile_user and user_key(user)!=self.profile_user:
+                continue
             if not raw or not cwd or not effort:
                 continue
             if store.excluded(dict(kind="resume",thread_id=tid,model=model)):
@@ -421,6 +432,9 @@ def _quota_schedule(snapshots, finished):
             return None
         if not epoch(deadline) or deadline < finished:
             return None
+        minutes=raw.get("window_minutes",raw.get("window_duration_mins"))
+        if minutes is not None:
+            period={300:"primary",10080:"secondary"}.get(minutes) if type(minutes) is int else None
         return pool, period, percent, deadline
 
     observations = [
@@ -433,7 +447,7 @@ def _quota_schedule(snapshots, finished):
     if exhausted:
         next_check = max(sample[3] for sample in exhausted)
         # A live reading may only replace one unambiguous Codex limit.
-        if set(snapshots) == {"codex"}:
+        if set(snapshots) == {"codex"} and all(sample[1] for sample in exhausted):
             if {sample[1] for sample in exhausted}=={"primary","secondary"}:
                 return next_check, "both"
             return next_check, "five" if exhausted[0][1] == "primary" else "week"

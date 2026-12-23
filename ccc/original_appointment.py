@@ -46,6 +46,12 @@ def book(store,rpc,*,thread_id,expected_turn_id,title,prompt,not_before,watch=No
     key=_account_hash(identity,owner)
     if not isinstance(owner,str) or not owner or not key or key!=store.get("account") or store.get("pool")!="codex":
         raise PermissionError("当前账户与 CCC 记录不符，或不是 Codex 额度池")
+    watch=watch or Watch()
+    if store.get("profile_user"):
+        from .workspaces import verify_bound_user
+        verify_bound_user(store,identity,owner,[limits])
+        if isinstance(watch,Watch):
+            watch.profile_user=store.get("profile_user")
     current=sessions.inspect_thread(rpc,thread_id)
     if (not expected_turn_id or current.get("thread_id")!=thread_id
             or current.get("turn_id")!=expected_turn_id or current.get("status")!="completed"):
@@ -53,7 +59,7 @@ def book(store,rpc,*,thread_id,expected_turn_id,title,prompt,not_before,watch=No
     if not current.get("model") or model_route(current["model"])!="native" or not current.get("effort"):
         raise ValueError("原会话的原生模型/推理强度无法核实")
     sessions._require_empty_owner_queue(rpc,thread_id)
-    stamp=permission_fingerprint(*(watch or Watch()).permissions(thread_id,owner))
+    stamp=permission_fingerprint(*watch.permissions(thread_id,owner))
     return store.add(title,prompt,current["cwd"],current["model"],current["effort"],
                      thread_id=thread_id,turn_id=expected_turn_id,due=not_before,account=key,
                      permission_fingerprint=stamp,_followup=True)

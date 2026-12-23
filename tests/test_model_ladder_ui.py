@@ -111,7 +111,7 @@ class LadderNativeGuiTests(TestCase):
         if getattr(self,'root',None):self.root.destroy()
 
     def test_real_controls_tabs_filter_selection_and_scroll(self):
-        p=self.panel;self.assertEqual(p.source,"epoch_mirrorcode")
+        p=self.panel;self.assertEqual(p.source,"epoch_eci");self.assertEqual(next(iter(p.tabs)),"综合")
         self.assertGreater(len(p.ranked),0)
         p.tabs["综合"].invoke();self.root.update()
         self.assertEqual(p.source,"epoch_eci");self.assertTrue(p.ranked)
@@ -121,4 +121,11 @@ class LadderNativeGuiTests(TestCase):
         p.query.set('impossible-vendor-and-conf-999999');self.root.update()
         self.assertEqual(p.ranked,[])
         p.tabs["写作"].invoke();self.root.update()
-        self.assertEqual(p.selected,[]);self.assertTrue(p.fetch_btn.instate(["disabled"]))
+        self.assertEqual(p.selected,[]);self.assertFalse(p.fetch_btn.instate(["disabled"]))
+        self.assertEqual(p.source,"arena_writing");self.assertGreater(len(p.ranked),100)
+        p.tabs["视觉理解"].invoke();self.root.update()
+        self.assertEqual(p.source,"arena_vision");self.assertGreater(len(p.ranked),100)
+        p.pick(0);self.root.update()
+        body=p.details.get("1.0","end")
+        self.assertIn("票",body);self.assertIn("Arena 评分",body);self.assertNotIn("得分率",body)
+        self.assertIn("公开数据集版本",p.foot.cget("text"))

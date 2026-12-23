@@ -439,7 +439,7 @@ class Rpc:
 
     @staticmethod
     def _owner_queue_builds():
-        return {(26, 1215, 2850, 0), (26, 1215, 5372, 0)}
+        return {(26, 1215, 2850, 0), (26, 1215, 5372, 0), (26, 1218, 6710, 0)}
 
     def supports_owner_queue(self):
         """Allow cross-process dispatch only on a verified official Windows build."""

@@ -20,7 +20,7 @@ STATES = dict(wait="等待", pause="已暂停", sending="正在提交", running=
               check="需核对", done="本轮已结束", cancel="已取消", stop="已停止")
 from .closing import PROMPT
 DEFAULTS = dict(wrap_enabled=True, wrap_at=5, wrap_prompt=PROMPT, collect_users=True, users_since=0, timer=False, recovery=False, queue=False, paused=False, pause_until=0, template=DEFAULT,
-                since=0, account="", last_anchor={}, pool="codex", quota={}, last_probe=0,
+                since=0, account="", profile_user="", last_anchor={}, pool="codex", quota={}, last_probe=0,
                 resume_probe={},
                 measure_agents=True,metrics_since=0,reserves={},catalog={},catalog_at=0,
                 catalog_web={},catalog_labels={},catalog_default="",catalog_configured={},catalog_account="",presets={},handoffs={},avoid_busy=False,
@@ -102,7 +102,6 @@ class Store:
                 thread_id text primary key, account_key text not null check(length(account_key) in (0,16)))""")
             self.db.execute("create table if not exists turn_timing(turn text primary key,duration_ms integer,first_ms integer)")
             self.db.execute("create table if not exists usage_status(turn text primary key,outcome text not null)")
-            self.db.execute("create table if not exists samples(ts integer primary key,five real,week real,five_reset integer,week_reset integer)")
             self.db.execute("""create table if not exists wrap_receipts(
                 account text,pool text,thread text,reset integer,turn text,ts integer,state text,
                 primary key(account,pool,thread,reset))""")
@@ -132,6 +131,7 @@ class Store:
                 if field not in opening_columns:
                     self.db.execute(f"alter table openings add column {field} {spec}")
             self.db.execute("create table if not exists restores(ts integer,turn text unique,outcome text)")
+            self._workspace_schema()
             self.db.execute("""create table if not exists pending_receipts(
                 job integer primary key,nonce text unique,thread text,previous text,prompt text,
                 retry_at real,tries integer default 0,restore_row integer)""")
@@ -191,12 +191,93 @@ class Store:
                 when 'not_sent' then '提交前退出，正文未发送，请核对后再排队'
                 else '旧任务提交状态未知，请先核对原会话'
                 end where state='sending'""")
-            if migrate_windows:
-                self.db.executemany("""insert or ignore into openings(ts,reset,state)
-                    values(:ts,:reset,:state)""",self.openings())
+            if migrate_windows or (not self.get("profile_user") and self.upgrade_copy):
+                self.db.executemany("""insert or ignore into openings(ts,reset,state,account,pool)
+                    values(:ts,:reset,:state,:account,:pool)""",
+                    [dict(row,account=self.get("account"),pool=self.get("pool")) for row in self.openings()])
             if self.upgrade_copy:
                 self.db.execute("insert into events values(?,?)",
                                 (int(time.time()),"已创建并校验升级前备份 · "+self.upgrade_copy.name))
+    def _workspace_schema(self):
+        # Pre-upgrade CCC only accepted its pinned workspace. Never assign its
+        # historical samples to the (possibly different) login at first launch.
+        account,pool=self.get("account"),self.get("pool")
+        self.db.execute("""create table if not exists workspaces(
+            account text not null,pool text not null,plan text not null default '',
+            quota text not null default '{}',observed real not null default 0,
+            anchor text not null default '{}',resume_probe text not null default '{}',
+            primary key(account,pool))""")
+        if account:
+            self.db.execute("insert or ignore into workspaces(account,pool) values(?,?)",(account,pool))
+        columns={r[1] for r in self.db.execute("pragma table_info(samples)")}
+        migrate=bool(columns and "account" not in columns)
+        if migrate:
+            self.db.execute("alter table samples rename to samples_single_workspace")
+        self.db.execute("""create table if not exists samples(
+            ts integer not null,five real,week real,five_reset integer,week_reset integer,
+            account text not null default '',pool text not null default 'codex',
+            plan text not null default '',primary key(account,pool,ts))""")
+        if migrate:
+            self.db.execute("""insert into samples(ts,five,week,five_reset,week_reset,account,pool)
+                select ts,five,week,five_reset,week_reset,?,? from samples_single_workspace""",(account,pool))
+            self.db.execute("drop table samples_single_workspace")
+        for table in ("openings","restores"):
+            fields={r[1] for r in self.db.execute(f"pragma table_info({table})")}
+            for field,default in (("account",""),("pool","codex"),("plan","")):
+                if field not in fields:
+                    self.db.execute(f"alter table {table} add column {field} text not null default '{default}'")
+            if "account" not in fields:
+                self.db.execute(f"update {table} set account=?,pool=?",(account,pool))
+            self.db.execute(f"create index if not exists {table}_workspace on {table}(account,pool,ts)")
+
+    def workspace_plans(self):
+        with self.lock:
+            return dict(self.db.execute("select account,plan from workspaces where pool=? order by observed desc",
+                                        (self.get("pool"),)))
+
+    def workspace_label(self,account=None):
+        from .workspaces import label
+        with self.lock:
+            key=self.get("account") if account is None else account
+            plans=self.workspace_plans()
+            return label(key,plans.get(key),plans)
+
+    def activate_workspace(self,account,pool,user,plan,previous):
+        """Swap the durable per-workspace fences and invalidate all live metadata atomically."""
+        from .workspaces import WorkspaceError
+        with self.lock,self.db:
+            self.db.execute("begin immediate")
+            if (not user or self.get("profile_user") not in ("",user) or previous!=self.get("account")
+                    or not account or pool!=self.get("pool")):
+                raise WorkspaceError("核验期间登录已变化，等待重新读取")
+            switched=previous!=account
+            if switched and previous:
+                self.db.execute("""insert into workspaces(account,pool,anchor,resume_probe) values(?,?,?,?)
+                    on conflict(account,pool) do update set anchor=excluded.anchor,resume_probe=excluded.resume_probe""",
+                    (previous,pool,json.dumps(self.get("last_anchor")),json.dumps(self.get("resume_probe"))))
+            self.db.execute("""insert into workspaces(account,pool,plan) values(?,?,?)
+                on conflict(account,pool) do update set plan=excluded.plan
+                where excluded.plan<>'' and plan<>excluded.plan""",(account,pool,plan))
+            row=self.db.execute("select * from workspaces where account=? and pool=?",(account,pool)).fetchone()
+            updates={}
+            if not self.get("profile_user"):
+                updates["profile_user"]=user
+            if switched:
+                anchor=json.loads(row["anchor"])
+                if anchor and (anchor.get("account")!=account or anchor.get("pool",pool)!=pool):
+                    raise WorkspaceError("开窗记录归属不符，已暂停提交")
+                updates.update(account=account,quota={},last_probe=0,last_anchor=anchor,
+                    resume_probe=json.loads(row["resume_probe"]),catalog={},catalog_web={},catalog_labels={},
+                    catalog_default="",catalog_configured={},catalog_account="",catalog_at=0)
+                self._native_sections=("",None)
+                self.context_data=[]
+                self.activity.clear()
+                self.titles.clear()
+                self.families.clear()
+            self.db.executemany("insert or replace into cfg values(?,?)",
+                                [(k,json.dumps(v,ensure_ascii=False)) for k,v in updates.items()])
+            return switched, row["plan"], json.loads(row["quota"]), row["observed"]
+
     def get(self,k):
         if k=="next_probe":
             return self.next_probe
@@ -255,6 +336,18 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute("""select state,kind from jobs
                 where hidden_at=0 and state in ('wait','pause','check','sending','running')""")]
+    def workspace_queue(self):
+        with self.lock:
+            key=self.get("account")
+            rows=self.db.execute("""select state,kind,account from jobs where hidden_at=0
+                and state in ('wait','pause','check','sending','running')""").fetchall()
+            current=[dict(r) for r in rows if r["account"]==key]
+            return current,len(rows)-len(current)
+    def current_jobs(self, *, display=False):
+        with self.lock:
+            key=self.get("account")
+            rows=self.jobs(display=True) if display else self.jobs()
+            return [j for j in rows if j.get("account",key)==key]
     def jobs(self, *, display=False):
         # Presentation metadata is opt-in: dispatch never depends on UI estimates.
         extra = (""", w.original quota_due, w.earliest quota_earliest,
@@ -341,9 +434,14 @@ class Store:
     def opening(self,ts,**fields):
         self._validated_opening(ts,fields)
         with self.lock,self.db:
-            self.db.execute("insert or ignore into openings(ts,state) values(?,'pending')",(ts,))
+            self._new_opening(ts)
             self.db.execute("update openings set "+",".join(k+"=?" for k in fields)+" where ts=?",
                             (*fields.values(),ts))
+
+    def _new_opening(self,ts):
+        account=self.get("account")
+        self.db.execute("""insert or ignore into openings(ts,state,account,pool,plan)
+            values(?,'pending',?,?,?)""",(ts,account,self.get("pool"),self.workspace_plans().get(account,"")))
 
     def reserve_opening(self,ts,anchor,*,expected_anchor,**fields):
         """Claim an observed idle cycle atomically; never overwrite another reservation."""
@@ -355,11 +453,12 @@ class Store:
         with self.lock,self.db:
             self.db.execute("begin immediate")
             if (self.get("last_anchor")!=expected_anchor or self.get("account")!=anchor["account"]
+                    or self.get("pool")!=anchor["pool"]
                     or self.get("paused") or not self.get("timer")):
                 return False
             if self.db.execute("select 1 from openings where ts=?",(ts,)).fetchone():
                 return False
-            self.db.execute("insert into openings(ts,state) values(?,'pending')",(ts,))
+            self._new_opening(ts)
             self.db.execute("update openings set "+",".join(k+"=?" for k in fields)+" where ts=?",
                             (*fields.values(),ts))
             self.db.execute("insert or replace into cfg(k,v) values('last_anchor',?)",
@@ -375,7 +474,10 @@ class Store:
             self.db.execute("begin immediate")
             if self.get("last_anchor")!=expected or self.get("account")!=anchor["account"]:
                 return False
-            self.db.execute("insert or ignore into openings(ts,state) values(?,'pending')",(ts,))
+            self._new_opening(ts)
+            if not self.db.execute("select 1 from openings where ts=? and account=? and pool=?",
+                                   (ts,anchor["account"],self.get("pool"))).fetchone():
+                return False
             self.db.execute("""update openings set state='confirmed',reset=?,confirmed_at=?,
                 confirmation='reset_boundary' where ts=?""",(reset,confirmed_at,ts))
             self.db.execute("insert or replace into cfg(k,v) values('last_anchor',?)",
@@ -395,15 +497,20 @@ class Store:
     def pending_opening_snapshot(self,now,max_age=600):
         """Return a recent opening awaiting its first post-request quota sample."""
         with self.lock:
-            row=self.db.execute("""select ts from openings where after_at is null
+            row=self.db.execute("""select ts from openings where account=? and pool=? and after_at is null
                 and ts<=? and ts>=? and turn_status in
                 ('sending','accepted','completed','failed','uncertain','stopped')
-                order by ts desc limit 1""",(now,now-max_age)).fetchone()
+                order by ts desc limit 1""",(self.get("account"),self.get("pool"),now,now-max_age)).fetchone()
             return row[0] if row else None
-    def openings(self,since=0):
+    def openings(self,since=0,*,account=None):
         with self.lock:
-            rows=[dict(r) for r in self.db.execute("select * from openings where ts>=? order by ts desc",(since,))]
+            key=self.get("account") if account is None else account
+            pool=self.get("pool")
+            rows=[dict(r) for r in self.db.execute(
+                "select * from openings where account=? and pool=? and ts>=? order by ts desc",(key,pool,since))]
             # Older releases logged confirmation but did not retain ephemeral usage.
+            if self.get("profile_user"):
+                return rows
             for (at,) in self.db.execute("""select ts from events where ts>=?
                     and ts < coalesce((select min(ts) from openings),4102444800)
                     and msg in ('已回读确认五小时窗口开启','已确认五小时窗口开启且额度已用尽')""",(since,)):
@@ -428,6 +535,18 @@ class Store:
                 from usage u left join attribution m on u.turn=m.turn
                 left join usage_status o on u.turn=o.turn
                 left join turn_timing t on u.turn=t.turn where u.ts>=? order by ts desc""",(since,))]
+    def workspace_usage(self,since=0,*,account=None):
+        """Only positively attributed rows can be paired with a workspace's quota."""
+        from .account_stats import _thread_identity
+        with self.lock:
+            key=self.get("account") if account is None else account
+            rows=self.usage_rows(since)
+            if not self.get("profile_user") and not self.workspace_plans() and not self.db.execute(
+                    "select 1 from usage_owners limit 1").fetchone():
+                return rows
+            owners={r[0] for r in self.db.execute(
+                "select thread_id from usage_owners where account_key=? and account_key<>''",(key,))}
+            return [r for r in rows if _thread_identity(r.get("thread_id")) in owners]
     def _remember_owner_keys(self,rows):
         # A verified disagreement is sticky for offline attribution. A live
         # positive owner still wins in the current index view.
@@ -473,15 +592,36 @@ class Store:
         if any(type(v) not in (int,float) or not 0<=v<=100 for v in values):
             return
         with self.lock,self.db:
-            self.db.execute("insert or replace into samples values(?,?,?,?,?)",
-                (int(now),*values,q.get("five_reset"),q.get("week_reset")))
+            account,pool=self.get("account"),self.get("pool")
+            if q.get("account",account)!=account or q.get("pool",pool)!=pool:
+                return
+            self.db.execute("""insert or replace into samples
+                (ts,five,week,five_reset,week_reset,account,pool,plan) values(?,?,?,?,?,?,?,?)""",
+                (int(now),*values,q.get("five_reset"),q.get("week_reset"),account,pool,q.get("plan","")))
+            if q.get("state") in ("active","idle","blocked"):
+                self.db.execute("update workspaces set quota=?,observed=? where account=? and pool=?",
+                                (json.dumps(q),now,account,pool))
             # The all-time quota chart includes prior windows beyond 90 days.
-    def history(self,since):
+    def history(self,since,*,account=None):
         with self.lock:
-            return [dict(r) for r in self.db.execute("select * from samples where ts>=? order by ts",(since,))]
-    def recoveries(self,since):
+            key=self.get("account") if account is None else account
+            return [dict(r) for r in self.db.execute("""select ts,five,week,five_reset,week_reset,plan
+                from samples where account=? and pool=? and ts>=? order by ts""",(key,self.get("pool"),since))]
+    def last_sample(self,account):
         with self.lock:
-            return dict(self.db.execute("select outcome,count(*) from restores where ts>=? group by outcome",(since,)).fetchall())
+            row=self.db.execute("""select ts,five,week from samples where account=? and pool=?
+                order by ts desc limit 1""",(account,self.get("pool"))).fetchone()
+            return dict(row) if row else None
+    def recoveries(self,since,*,account=None):
+        with self.lock:
+            key=self.get("account") if account is None else account
+            return dict(self.db.execute("""select outcome,count(*) from restores
+                where account=? and pool=? and ts>=? group by outcome""",(key,self.get("pool"),since)).fetchall())
+
+    def _new_restore(self,account,ts,turn,outcome):
+        return self.db.execute("""insert into restores(ts,turn,outcome,account,pool,plan)
+            values(?,?,?,?,?,?) on conflict(turn) do nothing""",
+            (int(ts),turn,outcome,account,self.get("pool"),self.workspace_plans().get(account,"")))
     def record_usage(self,j,data,*,verified_owner=None):
         with self.lock,self.db:
             self._usage(j,data)
@@ -606,9 +746,11 @@ class Store:
             if _followup and not self.db.in_transaction:
                 self.db.execute("begin immediate")  # serialize a sidecar producer with the app scheduler.
             owner=account or self.get("account")
+            if self.get("profile_user") and owner!=self.get("account"):
+                raise ValueError("工作区已切换，请在原工作区重新核对任务")
             if parent_id:
                 from .dependency import validate
-                validate(0,parent_id,self.jobs())
+                validate(0,parent_id,self.current_jobs())
             if not owner:
                 raise ValueError("尚未确认账户，请先刷新额度")
             if _followup and (owner!=self.get("account") or self.get("pool")!="codex"):
@@ -888,8 +1030,7 @@ class Store:
                 (jid,self.get("account"),tid,previous,jid,tid,previous))
             if not cur.rowcount:
                 return False
-            restore=self.db.execute("insert into restores(ts,turn,outcome) values(?,null,'已交给原会话队列')",
-                                    (int(time.time()),))
+            restore=self._new_restore(self.get("account"),time.time(),None,"已交给原会话队列")
             self.db.execute("""update pending_receipts set native_queue_id=?,restore_row=?
                 where job=?""",(queue_id,restore.lastrowid,jid))
             return True
@@ -914,6 +1055,8 @@ class Store:
             return dict(row) if row else None
     def defer_receipt(self,record,now):
         with self.lock,self.db:
+            if record.get("account",self.get("account"))!=self.get("account"):
+                return False
             changed=self.db.execute("""update pending_receipts set retry_at=?
                 where job=? and nonce=?""",(now+60,record["job"],record["nonce"]))
             if changed.rowcount:
@@ -957,7 +1100,7 @@ class Store:
             changed=self.db.execute("update restores set outcome=? where rowid=? and turn is null",
                                     (outcome,row["restore_row"]))
             if not changed.rowcount:
-                self.db.execute("insert into restores(ts,turn,outcome) values(?,null,?)",(int(now),outcome))
+                self._new_restore(self.get("account"),now,None,outcome)
             self.db.execute("delete from pending_receipts where job=? and nonce=?",(jid,record["nonce"]))
             self.db.execute("insert into events values(?,?)",(int(now),f"#{jid} "+note))
             if self.get("notifications"):
@@ -992,7 +1135,7 @@ class Store:
                 changed=self.db.execute("update restores set turn=?,outcome=? where rowid=? and turn is null",
                     (turn,outcome,saved["restore_row"]))
                 if not changed.rowcount:
-                    self.db.execute("insert or ignore into restores values(?,?,?)",(int(now),turn,outcome))
+                    self._new_restore(self.get("account"),now,turn,outcome)
             self.db.execute("delete from pending_receipts where job=? and nonce=?",(jid,record["nonce"]))
             if interleaved:
                 self.db.execute("insert into events values(?,?)",(int(now),f"#{jid} "+note))
@@ -1068,12 +1211,11 @@ class Store:
                 self.db.execute("delete from schedules where job=?",(job_id,))
                 self.db.execute("delete from series_caps where job=?",(job_id,))
             if cur.rowcount and state and expected in ("sending","running"):
-                row=self.db.execute("select kind,turn_id,followup_due from jobs where id=?",(job_id,)).fetchone()
+                row=self.db.execute("select kind,turn_id,followup_due,account from jobs where id=?",(job_id,)).fetchone()
                 if expected=="sending" and row["kind"]=="resume" and not row["followup_due"] and state in ("running","check"):
-                    result=self.db.execute("insert into restores(ts,turn,outcome) values(?,?,?)",
-                        (int(time.time()),row["turn_id"] if state=="running" else None,
+                    result=self._new_restore(row["account"],time.time(),row["turn_id"] if state=="running" else None,
                          "已启动" if state=="running" else
-                         ("提交未确认" if pending or submission=="unknown" else "发送前阻断")))
+                         ("提交未确认" if pending or submission=="unknown" else "发送前阻断"))
                     if state=="check":
                         self.db.execute("update pending_receipts set restore_row=? where job=?",(result.lastrowid,job_id))
                 elif expected=="running":
@@ -1086,6 +1228,8 @@ class Store:
     def edit(self,job_id,**fields):
         with self.lock:
             row=next(j for j in self.jobs() if j["id"]==job_id)
+            if row["account"]!=self.get("account"):
+                raise ValueError("工作区已切换，请回原工作区操作")
             if row.get("followup_due") and "prompt" in fields and not fields["prompt"].strip():
                 raise ValueError("原会话预约的正文不能为空")
             trigger_supplied="reset_trigger" in fields or "due" in fields
@@ -1112,7 +1256,7 @@ class Store:
                 fields["due"]=self._anchor(fields.get("due",row["due"]),pattern)
             if parent:
                 from .dependency import validate
-                validate(job_id,parent,self.jobs())
+                validate(job_id,parent,self.current_jobs())
             if "group" in fields:
                 fields["folder"]=fields.pop("group").strip()
             if row["state"] not in ("wait","pause") or (row["thread_id"] and set(fields)-{"prompt","priority","folder"}):
@@ -1160,7 +1304,7 @@ class Store:
             return True
     def action(self,job_id,op,*,confirmed_nonce=None):
         with self.lock,self.db:
-            rows=self.jobs()
+            rows=self.current_jobs()
             row=next((j for j in rows if j["id"]==job_id),None)
             if not row:
                 return False

@@ -121,13 +121,14 @@ def build(parent, store, wake=lambda:None):
     def save_csv():
         from .usage_csv import export
         since,until=usage_date_bounds(span.get())
-        path=filedialog.asksaveasfilename(parent=page,title="导出所选时间段的全部轮次与额度明细",
+        account=store.get("account")
+        path=filedialog.asksaveasfilename(parent=page,title="导出所选时段当前工作区的轮次与额度明细",
             defaultextension=".csv",filetypes=[("CSV 文件","*.csv")],
             initialfile=datetime.now().strftime("CCC-usage-%Y%m%d-%H%M%S.csv"))
         if path:
             try:
-                usage_rows=_filter_date_bounds(store.usage_rows(since),since,until)
-                history_rows=_filter_date_bounds(store.history(since),since,until)
+                usage_rows=_filter_date_bounds(store.workspace_usage(since,account=account),since,until)
+                history_rows=_filter_date_bounds(store.history(since,account=account),since,until)
                 n=export(path,usage_rows,history_rows)
             except FileExistsError:
                 messagebox.showwarning("文件已存在","为避免覆盖，请选择新的文件名。",parent=page)
@@ -312,9 +313,10 @@ def build(parent, store, wake=lambda:None):
                 tree.focus(old_focus)
             show_selected_model()
         previous=key
-        rows=_filter_date_bounds(store.usage_rows(since),since,until) if kind not in ("limits","recovery") else []
-        history=_filter_date_bounds(store.history(since),since,until) if kind in ("limits","hour") else []
-        stats=store.recoveries(since) if kind=="recovery" else {}
+        account=store.get("account")
+        rows=_filter_date_bounds(store.workspace_usage(since,account=account),since,until) if kind not in ("limits","recovery") else []
+        history=_filter_date_bounds(store.history(since,account=account),since,until) if kind in ("limits","hour") else []
+        stats=store.recoveries(since,account=account) if kind=="recovery" else {}
         if kind in ("limits","tokens"):
             exact_values.clear()
             identities.clear()

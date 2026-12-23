@@ -13,7 +13,7 @@ from ccc import model_ladder as ladder
 def _zip(missing=None, bad=False):
     dst = io.BytesIO()
     with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-        for key, spec in ladder.SOURCES.items():
+        for key, spec in ladder.EPOCH_SOURCES.items():
             if key == missing:
                 continue
             buf = io.StringIO()
@@ -80,6 +80,94 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(snapshot["source"], "epoch_eci")
             self.assertIn("Epoch AI",snapshot["attribution"])
             self.assertTrue(snapshot["rows"])
+
+
+class ArenaSnapshotTests(unittest.TestCase):
+    def raw(self,i,total=101,day="2098-01-01"):
+        return {"row":{"model_name":f"M{i}", "organization":"Test","category":"creative_writing",
+                       "rank":max(1,i), "rating":1500-i/2, "rating_lower":1490-i/2,
+                       "rating_upper":1510-i/2,"vote_count":13+i,"leaderboard_publish_date":day}}
+
+    def feed(self, mutate=None, total=101):
+        from urllib.parse import parse_qs,urlsplit
+        def read(url,timeout):
+            parts=urlsplit(url);self.assertEqual(parts.netloc,"datasets-server.huggingface.co")
+            q=parse_qs(parts.query)
+            self.assertEqual(q["config"],["text"]);self.assertEqual(q["split"],["latest"])
+            self.assertEqual(q["where"],['"category"=\'creative_writing\''])
+            self.assertGreater(timeout,0);start=int(q["offset"][0])
+            page=dict(partial=False,num_rows_total=total,rows=[self.raw(i) for i in range(start,min(start+100,total))])
+            if mutate:mutate(start,page)
+            return page
+        return read
+
+    def test_offline_all_five_and_public_dates(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(ladder,"_arena_page",side_effect=AssertionError):
+            for src in ladder.SOURCES:
+                b=ladder.load_cached(src,path=Path(root)/"absent")
+                self.assertEqual(b["source"],src);self.assertTrue(b["rows"])
+                if src.startswith("arena_"):
+                    self.assertGreater(len(b["rows"]),100);self.assertEqual(b["unit"],"rating")
+                    self.assertEqual(b["data_url"],ladder.ARENA_DATA_URL)
+                    self.assertEqual(len({r["date"] for r in b["rows"]}),1)
+                    self.assertEqual(b["rows"][0]["rank"],1)
+
+    def test_all_pages_fetched_and_source_rank_ties_preserved(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"arena.json"
+            data=ladder.refresh("arena_writing",path=path,fetch=self.feed())
+            self.assertEqual(ladder.load_cached("arena_writing",path=path),data)
+            self.assertEqual(len(data["rows"]),101)
+            self.assertEqual([r["rank"] for r in data["rows"][:3]], [1,1,2])
+            self.assertGreater(data["rows"][0]["score"],100)
+            self.assertEqual(data["rows"][1]["votes"],14)
+
+    def test_single_timeout_retries_exact_page_but_never_retries_http_rejection(self):
+        from urllib.error import HTTPError, URLError
+        incoming = self.feed(total=1)
+        calls = []
+        def once(url,timeout):
+            calls.append(url)
+            if len(calls)==1:raise URLError(TimeoutError())
+            return incoming(url,timeout)
+        self.assertEqual(len(ladder.fetch_arena("arena_writing",fetch=once)["rows"]),1)
+        self.assertEqual(len(calls),2);self.assertEqual(calls[0],calls[1])
+        for status in (403,429):
+            calls.clear()
+            def fail(url,_):
+                calls.append(url);raise HTTPError(url,status,"refused",{},None)
+            with self.assertRaises(HTTPError):ladder.fetch_arena("arena_writing",fetch=fail)
+            self.assertEqual(len(calls),1)
+
+    def test_per_source_cache_and_older_seed(self):
+        paths={ladder.cache_path(s) for s in ladder.SOURCES}
+        self.assertEqual(len(paths),3)
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"arena.json"
+            new=ladder.refresh("arena_writing",path=path,fetch=self.feed())
+            prev=path.read_bytes()
+            def outdated(_,page):
+                for item in page['rows']:item["row"]["leaderboard_publish_date"]="2000-01-01"
+            with self.assertRaises(ladder.FeedError):
+                ladder.refresh("arena_writing",path=path,fetch=self.feed(outdated))
+            self.assertEqual(prev,path.read_bytes())
+            self.assertEqual(ladder.load_cached("arena_writing",path=path),new)
+
+    def test_updates_midflight_and_partial_wrong_class_duplicate_never_replace(self):
+        bad = [lambda p:p.update(num_rows_total=102), lambda p:p.update(rows=[]),
+               lambda p:p.update(partial=True),lambda p:p["rows"][0]["row"].update(model_name="M0"),
+               lambda p:p["rows"][0]["row"].update(leaderboard_publish_date="2098-01-02"),
+               lambda p:p["rows"][0]["row"].update(category="overall"),
+               lambda p:p["rows"][0]["row"].update(rank=False),
+               lambda p:p["rows"][0].update(truncated_cells=["rating"])]
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"arena.json"
+            ladder.refresh("arena_writing",path=path,fetch=self.feed())
+            previous=path.read_bytes()
+            for fn in bad:
+                with self.subTest(fn=fn),self.assertRaises(ladder.FeedError):
+                    ladder.refresh("arena_writing",path=path,fetch=self.feed(lambda start,p:fn(p) if start else None))
+                self.assertEqual(previous,path.read_bytes())
 
 
 if __name__ == "__main__":

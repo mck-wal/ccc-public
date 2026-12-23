@@ -1,5 +1,6 @@
 """Worker-side local usage snapshot. This module must not touch Tk."""
 from dataclasses import dataclass
+from contextlib import nullcontext
 import re
 from time import monotonic
 
@@ -52,9 +53,10 @@ def read_snapshot(store, loader, stop, partial=None):
 
     # Production Store serializes its SQLite reads; only plain detached data
     # is passed back.
-    parents,pnote = optional("子代理关系",lambda: normalise_parents(store.parents()),{})
-    history,hnote = optional("额度历史",lambda: [dict(r) for r in store.history(since=0)],[])
-    quota,qnote = optional("当前额度",lambda: store.get("quota"),None)
+    with store.lock if hasattr(type(store),"workspace_plans") else nullcontext():
+        parents,pnote = optional("子代理关系",lambda: normalise_parents(store.parents()),{})
+        history,hnote = optional("额度历史",lambda: [dict(r) for r in store.history(since=0)],[])
+        quota,qnote = optional("当前额度",lambda: store.get("quota"),None)
     quota = dict(quota) if isinstance(quota, dict) else None
     account = (quota or {}).get("account")
     account = account if isinstance(account,str) and re.fullmatch(r"[0-9a-fA-F]{16}",account) else ""

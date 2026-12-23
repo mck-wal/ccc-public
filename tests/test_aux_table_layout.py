@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from ccc import context_ui, follow_ui, projects_ui
 from ccc.dashboard import theme
+from ccc.store import Store
 from ccc.ui_style import AUX_TABLE_TONES
 from tests.test_appointment_ui import walk
 
@@ -44,16 +45,27 @@ class ToolLayoutTests(TestCase):
         self.assertGreater(item[2],len(table.set("fixture-1","used"))*7)
 
     def test_project_attention_wins_over_active_and_done_group_is_distinct(self):
-        store=Mock()
-        store.jobs.return_value=[dict(folder="A",state="running"),dict(folder="A",state="check"),
-                                 dict(folder="B",state="done"),dict(folder="C",state="pause")]
-        projects_ui.build(self.root,store,Mock())
+        store=Store(":memory:")
+        self.addCleanup(store.close)
+        store.set(account="personal")
+        with store.db:
+            store.db.executemany("insert into jobs(account,folder,state) values(?,?,?)",[
+                ("personal","A","running"),("personal","A","check"),
+                ("personal","B","done"),("personal","C","pause"),
+                ("company","B","check"),("company","D","running")])
+        refresh=projects_ui.build(self.root,store,Mock())
         table=self.table()
         self.assertEqual(table.item("folder:A","tags"),("aux-attention-0",))
         self.assertEqual(table.set("folder:A","check"),"1")
         self.assertEqual(table.item("folder:B","tags"),("aux-done-1",))
         self.assertEqual(table.item("folder:C","tags"),("aux-neutral-0",))
         self.assertEqual(str(table.tag_configure("aux-attention-0","foreground")),AUX_TABLE_TONES["attention"][0])
+        self.assertFalse(table.exists("folder:D"))
+        store.set(account="company")
+        refresh()
+        self.assertEqual(table.get_children(),("folder:B","folder:D"))
+        self.assertEqual(table.set("folder:B","check"),"1")
+        self.assertEqual(table.set("folder:B","done"),"0")
 
     def test_tracking_only_colors_known_severity_without_changing_messages(self):
         with patch("ccc.follow_ui.view",return_value=[

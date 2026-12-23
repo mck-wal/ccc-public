@@ -180,7 +180,7 @@ class ConversationPriceTests(unittest.TestCase):
         self.assertIn("整段会话 · API 参考费用  US$1.01（部分）",rendered)
         self.assertIn("筛选内 US$1.01",rendered)
         self.assertIn("已估 1/2 轮",rendered)
-        self.assertIn("非实际账单",rendered)
+        self.assertNotIn("非实际账单",rendered)  # moved into the estimate help
         from tkinter import ttk
         def walk(widget):
             for child in widget.winfo_children():

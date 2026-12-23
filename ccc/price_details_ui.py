@@ -3,6 +3,8 @@ import tkinter as tk
 from tkinter import font as tkfont, ttk
 
 from . import token_pricing as prices
+from .fee_layout import FEE_BASIS
+from .hover_help import help_badge
 from .dialog_position import show_centered, wrap_to
 from .scroll_viewport import FrameViewport
 from .token_display import compact
@@ -59,12 +61,15 @@ class PriceDetails:
 
         head = tk.Frame(win, bg=BG, padx=14, pady=7)
         head.grid(row=0, column=0, sticky="ew")
-        label(head, scope + "   /   API 参考估算", size=10, bold=True, color=MUTED).pack(anchor="w")
+        heading = tk.Frame(head,bg=BG)
+        heading.pack(fill="x")
+        self.price_help_button = help_badge(heading,"API 参考费用",FEE_BASIS,background=BG)
+        self.price_help_button.pack(side="right")
+        label(heading, scope + "   /   API 参考估算", size=10, bold=True, color=MUTED).pack(side="left")
         self.headline = label(head, total.label, size=17, bold=True, color=GREEN if total.known else MUTED,
                               wraplength=500)
         self.headline.pack(fill="x")
         wrap_to(self.headline, head, padding=28)
-        line(head, "按公开 API 单价折算，不是实际账单。", color=MUTED)
 
         book = self.book = ttk.Notebook(win)
         book.grid(row=1, column=0, sticky="nsew", padx=12)
@@ -206,7 +211,7 @@ class PriceDetails:
 
     def _build_basis(self, body):
         total = self.total
-        _section(body, "估算范围", f"已覆盖 {compact(total.known_tokens)} / {compact(total.tokens)} Token。"
+        _section(body, "估算范围", FEE_BASIS + f"已覆盖 {compact(total.known_tokens)} / {compact(total.tokens)} Token。"
                  f"其中 {total.reference_turns:,} 轮 Web 用量借用对应模型的 API 单价，不是 Web 账单。")
         _section(body, "确定短档的金额", total.exact_tier + "（仅看可确定档位的轮次）")
         if total.known:

@@ -138,7 +138,7 @@ def build(parent, due=0, priority=1, group="", store=None, *, now=None, advanced
 
     ttk.Label(root, text="分组").grid(row=3, column=0, sticky="w", padx=(0, 6), pady=3)
     group_var = StringVar(value=str(group or ""))
-    existing = sorted({job.get("folder", "").strip() for job in store.jobs()} - {""}) if store else []
+    existing = sorted({job.get("folder", "").strip() for job in getattr(store,"current_jobs",store.jobs)()} - {""}) if store else []
     initial_choice = group if group in existing else (UNGROUPED if not group else NEW_GROUP)
     group_choice = StringVar(value=initial_choice)
     prior_choice = [initial_choice]

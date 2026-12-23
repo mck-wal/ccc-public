@@ -53,8 +53,10 @@ class HoverHelp:
     """
     GLOBAL_EVENTS = ("<ButtonPress>", "<MouseWheel>", "<Button-4>", "<Button-5>", "<Escape>")
 
-    def __init__(self, widget, text, delay_ms=550, *, include_children=False, root=None, title=""):
+    def __init__(self, widget, text, delay_ms=550, *, include_children=False, root=None, title="", canvas_tag=None):
         self.widget = widget
+        self.canvas_tag = canvas_tag
+        self._item_bindings = []
         self.root = root or widget.winfo_toplevel()
         self.text = text
         self.delay_ms = max(0, int(delay_ms))
@@ -83,6 +85,10 @@ class HoverHelp:
         for target in self._targets:
             for sequence, callback in (("<Enter>", self._on_enter), ("<Leave>", self._on_leave),
                                        ("<Destroy>", self._on_target_destroy),("<Unmap>", self._on_target_unmap)):
+                if canvas_tag and sequence in ("<Enter>", "<Leave>"):
+                    funcid = widget.tag_bind(canvas_tag, sequence, callback, add="+")
+                    self._item_bindings.append((sequence, funcid))
+                    continue
                 funcid = target.bind(sequence, callback, add="+")
                 if funcid:
                     self._bindings.append((target, sequence, funcid))
@@ -190,6 +196,17 @@ class HoverHelp:
             anchor=(self.widget.winfo_rootx()-self.root.winfo_rootx(),
                     self.widget.winfo_rooty()-self.root.winfo_rooty(),
                     self.widget.winfo_width(),self.widget.winfo_height())
+            if self.canvas_tag:
+                box = self.widget.bbox(self.canvas_tag)
+                if not box or not self.widget.winfo_ismapped():
+                    self.dismiss()
+                    return
+                x0, y0 = self.widget.canvasx(0), self.widget.canvasy(0)
+                if box[2] <= x0 or box[3] <= y0 or box[0] >= x0+anchor[2] or box[1] >= y0+anchor[3]:
+                    self.dismiss()
+                    return
+                anchor = (round(anchor[0]+box[0]-x0), round(anchor[1]+box[1]-y0),
+                          box[2]-box[0], box[3]-box[1])
             size=(self._popup.winfo_reqwidth(),self._popup.winfo_reqheight())
             x,y=beside(anchor,bounds,size,max(8,int(10*scale)))
             self._popup.place(x=x,y=y)
@@ -264,6 +281,12 @@ class HoverHelp:
             del self.widget.ccc_help
         self._cancel_show()
         self._cancel_leave()
+        for sequence, funcid in self._item_bindings:
+            try:
+                self.widget.tag_unbind(self.canvas_tag, sequence, funcid)
+            except tk.TclError:
+                pass
+        self._item_bindings.clear()
         for widget, sequence, funcid in self._bindings:
             try:
                 widget.unbind(sequence, funcid)

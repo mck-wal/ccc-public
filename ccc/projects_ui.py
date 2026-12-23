@@ -67,7 +67,7 @@ def build(parent, store, select_folder):
         previous = folders.get(selected[0]) if selected else None
         top=tree.yview()[0]
         groups = {}
-        for job in store.jobs():
+        for job in store.current_jobs():
             folder = job.get("folder") or ""
             counts = groups.setdefault(folder, [0] * 7)
             counts[0] += 1

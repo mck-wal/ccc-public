@@ -25,7 +25,7 @@ def deliver(event, database, index, now):
     with closing(connect(database,"rw")) as db:
         def current():
             cfg={k:json.loads(v) for k,v in db.execute("""select k,v from cfg where k in
-               ('account','quota','pool','paused','wrap_enabled','wrap_at','last_probe','skip_models',
+               ('account','profile_user','quota','pool','paused','wrap_enabled','wrap_at','last_probe','skip_models',
                'skip_threads','only_listed','allow_threads')""")}
             q=cfg.get("quota",{})
             if (not cfg.get("wrap_enabled",True) or cfg.get("paused")
@@ -36,14 +36,19 @@ def deliver(event, database, index, now):
                 or (cfg.get("only_listed") and tid not in cfg.get("allow_threads",[]))
                 or db.execute("select 1 from jobs where thread_id=? and state in ('running','sending')",(tid,)).fetchone()):
                 return
-            return q,cfg.get("skip_models",[])
+            return q,cfg.get("skip_models",[]),cfg.get("profile_user","")
         snapshot=current()
         if not snapshot:
             return
-        q,skip=snapshot
+        q,skip,principal=snapshot
         with closing(connect(index,"ro")) as src:
-            row=src.execute("""select creator_account_id,model from threads
+            creator="creator_user_id" if principal else "NULL"
+            row=src.execute(f"""select creator_account_id,model,{creator} from threads
                         where id=? and archived=0 and (thread_source='user' or thread_source is null)""",(tid,)).fetchone()
+        if row and principal:
+            from ccc.workspaces import user_key
+            if user_key(row[2])!=principal:
+                return
         if (not row or not row[0] or not row[1] or row[1] in skip or row[1].startswith("chatgpt-web/")
                 or hashlib.sha256(row[0].encode()).hexdigest()[:16]!=q["account"]):
             return

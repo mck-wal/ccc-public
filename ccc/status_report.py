@@ -43,22 +43,27 @@ def render(store,now=None):
         owner=get("account")
         last=get("last_probe")
         due=get("next_probe")
-        queue,_=summary(store.queue_status(),q,paused)
+        active_jobs,elsewhere=store.workspace_queue()
+        queue,_=summary(active_jobs,q,paused)
         evidence=dict(store.diagnostics)
         recovery=get("recovery")
         timer=_timer(q,anchor,paused,get("timer"),now,evidence)
-        waiting=store.db.execute("select count(*) from pending_receipts").fetchone()[0]
+        waiting=store.db.execute("""select count(*) from pending_receipts p
+            join jobs j on j.id=p.job where j.account=?""",(owner,)).fetchone()[0]
         retry=get("retry_limit")
         scan=evidence.get("scan")
         rows=[
             f"Codex Control Center · 本机版本 {__version__}",
             "",
             "额度与窗口",
+            "当前工作区    "+(store.workspace_label(owner) if owner and q.get("account")==owner else "待核实"),
             "五小时    "+_window(q,"five"),
             "每周       "+_window(q,"week"),
             "上次读数    "+_stamp(last)+"    预计下次    "+(_stamp(due) if due>now else "等待读取"),
              "空闲时自动开启五小时窗口    "+timer,
         ]
+        if q.get("reason") or evidence.get("workspace_error"):
+            rows.append("暂停提交原因    "+(evidence.get("workspace_error") or q["reason"]))
         if owner and anchor.get("account")==owner:
             rows.append("上次计时提交记录    "+_stamp(anchor.get("at")))
         closed=evidence.get("codex_desktop")=="closed"
@@ -72,6 +77,8 @@ def render(store,now=None):
         if last and now-last>180 and not closed:
             rows.append("读数已超过三分钟，请刷新额度或检查本机连接。")
         rows.extend(["","任务调度",queue])
+        if elsewhere:
+            rows.append(f"其他工作区有 {elsewhere} 项未结束，切回后核对原任务。")
         if paused and end:
             rows.append("计划恢复调度    "+_stamp(end))
         rows.extend([
@@ -90,5 +97,5 @@ def render(store,now=None):
             rows.append("最近一次扫描中断记录失败，请查看运行记录。")
         rows.extend(["","本次启动    "+_stamp(evidence.get("start")),
                      "调度循环    "+("已退出" if evidence.get("stopped") else "上次检查 "+_stamp(evidence.get("tick"))),
-                     "仅列本机读数，不包含提示词、路径或账户标识。"])
+                     "仅列本机读数和工作区短编号，不包含提示词、路径或完整账户标识。"])
         return "\n".join(rows)

@@ -7,6 +7,8 @@ import tkinter as tk
 from tkinter import font as tkfont, messagebox
 from functools import lru_cache
 
+from .fee_layout import FEE_BASIS, wrap_lines
+from .hover_help import HoverHelp
 from .token_display import compact, compact_chart, exact
 from .typography import font as typefont, PRIMARY_INK, SECONDARY_INK, LABEL_INK, TIME_INK
 from .usage_charts import number
@@ -37,6 +39,10 @@ class UsageOverviewScene:
                        for role in ("caption", "label", "section", "value")}
         self._line = max(f.metrics("linespace") for f in self._fonts.values()) + 4
         self._fit = lru_cache(maxsize=1200)(self._fit_text)
+        self._summary_geometry = lru_cache(maxsize=64)(self._summary_geometry_uncached)
+        self._fee_tag = self.tag + "-fee-help"
+        self._fee_action = None
+        self._fee_hint = HoverHelp(canvas, FEE_BASIS, title="API 参考费用", delay_ms=480, canvas_tag=self._fee_tag)
         self._live, self._actions, self._pending_focus = {}, {}, None
         self._cue, self._screen = None, None
         self._cursor, self._serial = None, 0
@@ -68,11 +74,44 @@ class UsageOverviewScene:
                 hi = mid - 1
         return text[:lo] + "…"
 
+    def _summary_geometry_uncached(self, width, price):
+        unit, gap = self._line, 5
+        normal = max(102, self._fonts["label"].measure("缓存命中率")+18)
+        inner = max(1, width-36)
+        cols = next((n for n in (5, 3, 2) if inner >= n*normal+(n-1)*gap), 1)
+        placements, y = [], 6
+        font = self._fonts["value"]
+        for start in range(0, 5, cols):
+            count = min(cols, 5-start)
+            avail = inner-(count-1)*gap
+            widths = [avail/count]*count
+            if start <= 1 < start+count:
+                pos = 1-start
+                need = max(font.measure(price)+20,
+                           self._fonts["label"].measure("API 参考费用")+unit+20)
+                widths[pos] = min(max(widths[pos], need), avail-(count-1)*normal)
+                if count > 1:
+                    other = (avail-widths[pos])/(count-1)
+                    widths = [widths[pos] if i==pos else other for i in range(count)]
+                lines = wrap_lines(price, widths[pos]-18, font.measure)
+            else:
+                lines = ()
+            row_height = (1+max(1,len(lines)))*unit+10
+            x = 18
+            for i, cell in enumerate(widths, start):
+                placements.append((x,y,cell,row_height,lines if i==1 else ()))
+                x += cell+gap
+            y += row_height+gap
+        return cols, placements, y+1
+
     def _layout(self, width):
         unit = self._line
-        cols = 5 if width >= 5 * max(120, unit * 4) + 42 else (3 if width >= 460 else 2)
+        price = _text_value(getattr(self.page, "price_value", None), "暂无记录")
+        cols, _, summary_height = self._summary_geometry(width, price)
+        if callable(getattr(self.page,"open_export",None)):
+            summary_height += unit
         quota_cols = 2 if width >= max(520, unit * 16) else 1
-        by_size = ((5 + cols - 1) // cols * (2 * unit + 15) + unit + 12,
+        by_size = (summary_height,
                    (2 // quota_cols) * (3 * unit + 13) + unit + 19,
                    7 * unit + 56,
                    (2 if width < 460 else 1) * (2 * unit + 8) + 3 * unit + 12,
@@ -88,6 +127,8 @@ class UsageOverviewScene:
 
     def translated(self, dx, dy):
         """Keep retained positions aligned if the host translates all items."""
+        if dx or dy:
+            self._fee_hint.dismiss()
         if self._screen is not None:
             x, y = self._screen
             self._screen = (x + dx, y + dy)
@@ -100,6 +141,7 @@ class UsageOverviewScene:
     def clear(self):
         self.canvas.delete(self.tag)
         self._leave(None)
+        self._fee_hint.dismiss()
         self._live.clear()
         self._actions.clear()
         self._focus(None)
@@ -114,6 +156,8 @@ class UsageOverviewScene:
         self._bindings.clear()
         for ev in ("<Button-1>", "<Button-3>", "<Enter>", "<Leave>"):
             self.canvas.tag_unbind(self._control, ev)
+        self._fee_hint.close()
+        self._summary_geometry.cache_clear()
         self._fit.cache_clear()
 
     def _source(self):
@@ -182,6 +226,9 @@ class UsageOverviewScene:
         if previous is None:
             return
         _, group, tags = previous
+        if name == "summary":
+            self._fee_hint.dismiss()
+            self._fee_action = None
         for tag in tags:
             if self._pending_focus == tag:
                 self._focus(None)
@@ -222,10 +269,8 @@ class UsageOverviewScene:
         unit, gap = self._line, 5
         tiles = (("Token 总量", summary[0]), ("API 参考费用", price),
                  ("会话数", summary[1]), ("轮次", summary[2]), ("缓存命中率", summary[3]))
-        col = (self._w-36-(self._cols-1)*gap) / self._cols
-        for i, (title, value) in enumerate(tiles):
-            x = 18 + i % self._cols * (col+gap)
-            y = 6 + i // self._cols * (unit*2+15)
+        _, placements, _ = self._summary_geometry(self._w, price)
+        for i, ((title, value), (x,y,col,row_height,lines)) in enumerate(zip(tiles, placements)):
             tags = ()
             if i == 0 and total is not None:
                 def show(number_=total):
@@ -233,11 +278,19 @@ class UsageOverviewScene:
                 tags = self._action(show, show)
             elif i == 1:
                 tags = self._action(self.page._show_prices)
-            self._rect(x, y, x+col, y+unit*2+10, ACCENT_PANEL if i == 0 else CARD, BORDER, tags)
-            self._label(x+7, y+4, title, role="label", ink=LABEL_INK, limit=col-14, tags=tags)
-            self._label(x+7, y+unit+4, value, role="value", limit=col-14, tags=tags)
-        self._label(25, hh-6, "费用按公开 API 单价估算，不是订阅账单。", ink=SECONDARY_INK,
-                    anchor="sw", limit=self._w-190 if callable(getattr(self.page,"open_export",None)) else self._w-50)
+            self._rect(x, y, x+col, y+row_height, ACCENT_PANEL if i == 0 else CARD, BORDER, tags)
+            self._label(x+7, y+4, title, role="label", ink=LABEL_INK,
+                        limit=col-14-(unit if i==1 else 0), tags=tags)
+            if i == 1:
+                help_tags = self._action(self._fee_hint._show)
+                self._fee_action = help_tags[1]
+                help_tags += (self._fee_tag,)
+                self._rect(x+col-unit-4, y+2, x+col-3, y+unit+2, ACCENT_PANEL, BORDER, help_tags)
+                self._label(x+col-unit/2-4, y+2, "?", role="label", ink=BLUE, anchor="n", tags=help_tags)
+                for j, part in enumerate(lines):
+                    self._label(x+7,y+(j+1)*unit+4,part,role="value",tags=tags+("ccc-fee-value",))
+            else:
+                self._label(x+7, y+unit+4, value, role="value", limit=col-14, tags=tags)
         if callable(getattr(self.page, "open_export", None)):
             self._label(self._w-24, hh-6, "更多统计与导出 ↗", role="caption", ink=BLUE,
                         anchor="se", tags=self._action(self.page._open_legacy_export))
@@ -517,7 +570,11 @@ class UsageOverviewScene:
         if self._cue is not None:
             self.canvas.delete(self._cue)
             self._cue = None
+        if self._pending_focus == self._fee_action and self._fee_action is not None:
+            self._fee_hint.dismiss()
         self._pending_focus = tag
+        if tag is not None and tag == self._fee_action:
+            self._fee_hint._on_enter()
         owner=getattr(self.canvas,"_ccc_scene_focus",None)
         if tag is None:
             if owner is self:
@@ -530,7 +587,7 @@ class UsageOverviewScene:
         self.canvas._ccc_scene_focus=self
         box = self.canvas.bbox(tag)
         if box:
-            self._cue=self.canvas.create_rectangle(*box, outline=BLUE, width=2, tags=(self.tag,))
+            self._cue=self.canvas.create_rectangle(*box, outline=BLUE, width=2, tags=(self.tag,), state="disabled")
 
     def _blur(self, _event):
         self._focus(None)

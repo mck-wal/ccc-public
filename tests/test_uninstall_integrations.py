@@ -76,6 +76,9 @@ class Integrations(unittest.TestCase):
         ladder = self.folder/"model-ladder-v1.json"
         ladder.write_text(json.dumps({"version": 1, "tracks":
             {k:{"source":k,"rows":[{}]} for k in ("epoch_mirrorcode","epoch_gpqa","epoch_eci")}}))
+        for src in ("arena_writing","arena_vision"):
+            arena = self.folder/f"model-ladder-v1-{src}.json"
+            arena.write_text(json.dumps({"version":1,"tracks":{src:{"source":src,"rows":[{}]}}}))
         foreign = self.folder/"personal.txt"; foreign.write_text("do not delete")
         external = self.base/"external.sqlite3";external.write_bytes(db.read_bytes())
         subdir = self.folder/"my exports";subdir.mkdir()

@@ -144,6 +144,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     root.geometry(f"{width}x{height}")
     root.minsize(min(width,int(1030*scale)),min(height,int(650*scale)))
     from . import dashboard, cards_ui, windows_ui, opening_usage_ui
+    from .workspace_ui import HistoryScope
     dashboard.theme(root,scale)
     tabs=dashboard.Navigation(root,scale,wake)
     health=tabs.health
@@ -234,11 +235,11 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     def toggle(k):
         val=toggles[k].get()
         if val and k=="recovery" and not messagebox.askokcancel("额度恢复后继续原会话",
-            "将跟踪当前账户启用后因额度中断的原生桌面对话，并在到账后按原权限续作，包括完全访问。请避免其他工具重复恢复。",parent=root):
+            "开关跟随同一用户在 Codex 中选择的工作区。只在原工作区额度恢复后按原权限续作，包括完全访问。请避免其他工具重复恢复。",parent=root):
             toggles[k].set(False)
             return
         if val and k=="timer" and not messagebox.askokcancel("空闲时自动开启五小时窗口",
-            "确认窗口空闲后会发送一次低消耗真实请求。请避免同时使用其他计时工具。",parent=root):
+            "跟随同一用户在 Codex 中选择的工作区。确认五小时窗口空闲后会发送一次低消耗真实请求。不同工作区分别计时。",parent=root):
             toggles[k].set(False)
             return
         store.set(**{k:val})
@@ -304,7 +305,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                         explain(child,"check")
                 except (tk.TclError,AttributeError):
                     pass
-    refresh_windows=windows_ui.build(windows,store)
+    refresh_windows=HistoryScope(windows,store).build(windows,windows_ui.build)
+    opening_scope=HistoryScope(opening,store)
     refresh_opening=None
     refresh_cards=cards_ui.build(
         sessions,store,
@@ -327,7 +329,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         if row and row['state'] not in ('wait','pause'):
             notice("仅可编辑等待中或已暂停的任务")
             return
-        if not store.get("account"):
+        form_account=store.get("account")
+        if not form_account or store.get("profile_user") and store.get("quota").get("account")!=form_account:
             notice("等待首次获取账户信息后即可预约，额度为零也能保存。")
             wake(True)
             return
@@ -530,7 +533,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         from .deadline_ui import build as deadline_field
         latest=deadline_field(advanced_body,row["deadline"] if row and not copy else 0)
         parents={"无前置任务":0}
-        for job in store.jobs():
+        for job in store.current_jobs():
             if not row or job["id"]!=row["id"]:
                 parents[f"#{job['id']} · {appointment.title_preview(job)[:28]} · {task_state_label(job['state'],job['note'])}"]=job["id"]
         initial=row["parent_id"] if row and not copy else 0
@@ -546,6 +549,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         label(chain,"前置轮次结束后执行").pack(side="left")
         ttk.Combobox(chain,textvariable=selected,values=list(parents),state="readonly").pack(side="left",fill="x",expand=True,padx=8)
         def save():
+            if form_account!=store.get("account") or (row and row.get("account",form_account)!=form_account):
+                return notice("工作区已切换，请在原工作区重新打开预约。")
             values={k:v.get().strip() for k,v in fields.items()}
             values["model"]=model_lookup.get(values["model"],values["model"])
             if values["model"]==inherit_label and inherit_model:
@@ -596,7 +601,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 if row and not copy:
                     store.edit(row["id"],**({k:values[k] for k in ("prompt","group","priority","parent_id","deadline")} if locked else values))
                 else:
-                    store.add(**values)
+                    store.add(**values,account=form_account)
             except ValueError as exc:
                 messagebox.showerror("无法保存",str(exc),parent=d)
                 return
@@ -648,13 +653,13 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 return notice("请只选择一个任务")
             if not messagebox.askyesno("批量操作",f"对选中的 {len(ids)} 项执行此操作？需核对的任务不会批量重发。",parent=root):return
             with store.lock:
-                selected=[j for j in store.jobs() if j["id"] in ids and j["state"] in ("wait","pause")]
+                selected=[j for j in store.current_jobs() if j["id"] in ids and j["state"] in ("wait","pause")]
                 count=sum(bool(store.action(j["id"],op)) for j in selected)
             refresh_tasks()
             wake()
             return notice(f"已处理 {count} 项，跳过 {len(ids)-count} 项")
         jid=ids[0]
-        row=next((j for j in store.jobs() if j["id"]==jid),None)
+        row=next((j for j in store.current_jobs() if j["id"]==jid),None)
         if not row:
             return
         if op=="reserve_here":
@@ -697,7 +702,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             approve=None
             parent=row["review_parent"]
             if parent:
-                before=next((r for r in store.jobs() if r["id"]==parent),None)
+                before=next((r for r in store.current_jobs() if r["id"]==parent),None)
                 if before:
                     summary+=f"\n前一步  #{parent} {appointment.title_preview(before)} · {task_state_label(before['state'],before['note'])}\n前一步会话  {before['thread_id'] or '待创建'}"
                 info="前一步正常结束后，重新打开详情即可确认。"
@@ -816,7 +821,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     def rules():
         from .rules_ui import open_rules
         ids=tree.selection()
-        row=next((j for j in store.jobs() if str(j["id"]) in ids),None)
+        row=next((j for j in store.current_jobs() if str(j["id"]) in ids),None)
         open_rules(root,store,wake,row)
     restore_button=button(bar,"选择要恢复的会话",rules)
     toolbar_controls.append((restore_button,(0,0),False))
@@ -1030,7 +1035,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     button(bottom,"退出程序",quit_app,style="Danger.TButton").pack(side="left",padx=10)
     previous=[None,None]
     def refresh_tasks():
-        rows=store.jobs(display=True)
+        rows=store.current_jobs(display=True)
         cfg=clock_config(store)
         clock_now=time()
         timings={r["id"]:start_label(r,cfg,now=clock_now) for r in rows}
@@ -1139,7 +1144,12 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         if revision!=status_key:
             paused=store.get("paused")
             toggles["paused"].set(paused)
-            line,tip=summary(store.queue_status(),q,paused)
+            current_rows,elsewhere=store.workspace_queue()
+            line,tip=summary(current_rows,q,paused)
+            if elsewhere:
+                line+=f"｜其他工作区 {elsewhere} 项"
+            if q.get("account"):
+                tip=("CCC｜"+store.workspace_label(q["account"])+"｜"+tip.removeprefix("CCC｜"))[:110]
             until=store.get("pause_until")
             if desktop=="closed":
                 tip+=" | Codex 已关闭"
@@ -1152,7 +1162,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             if root.state() in ("withdrawn","iconic"):
                 root.after(1000,update)
                 return
-        state={"idle":"窗口空闲","active":"窗口已开启","blocked":"额度受限","unknown":"待核实"}.get(q.get("state"),"正在读取")
+        state=q.get("reason") or {"idle":"窗口空闲","active":"窗口已开启","blocked":"额度受限","unknown":"待核实"}.get(q.get("state"),"正在读取")
         five_boundary=q.get("five_reset")
         if state=="窗口已开启" and not (type(five_boundary) in (int,float) and five_boundary>time()):
             state="五小时窗口待复查"
@@ -1163,19 +1173,21 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             until=store.get("pause_until")
             heading=stamp(until,seconds=False)+" 恢复" if until else "调度暂停" if store.get("paused") else state
             connection = "Codex 已关闭  ·  " if desktop=="closed" else ""
+            workspace=("当前 "+store.workspace_label(q["account"])+"    " if q.get("account") else "")
             if quota_unavailable:
                 live_host="桌面仍在运行  ·  " if shared_host else ""
-                health.configure(text=f"●  {connection or live_host}额度暂不可读",fg=GOLD)
+                problem=diagnostic.get("workspace_error") or "额度暂不可读"
+                health.configure(text=f"●  {connection or live_host}{problem}",fg=GOLD)
             else:
                 color=GOLD if desktop=="closed" else GREEN if heading==state and state=="窗口已开启" else MUTED
-                health.configure(text=f"●  {connection}{heading}    更新于 {last}    下次检查 {upcoming}",fg=color)
+                health.configure(text=f"●  {workspace}{connection}{heading}    更新于 {last}    下次检查 {upcoming}",fg=color)
         except (OSError,OverflowError,TypeError,ValueError):
             health.configure(text=("Codex 已关闭 · " if desktop=="closed" else "")+
                              ("调度暂停" if store.get("paused") else state)+" · 时间待确认")
         for k,(number,meter,detail) in zip(("five","week"),gauges):
             used=q.get(k+"_used")
             reset=q.get(k+"_reset")
-            if q.get("state")=="unknown" or quota_unavailable:
+            if quota_unavailable or q.get("state")=="unknown" and not q.get("account"):
                 used=reset=None
             val=max(0,100-used) if used is not None else 0
             number.configure(text=f"剩余 {val:g}%" if used is not None else "—")
@@ -1183,7 +1195,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             number.configure(fg=GOLD if low else BLUE if k=="five" else GREEN)
             meter.configure(value=val,style=("Low" if low else "Five" if k=="five" else "Week")+".Horizontal.TProgressbar")
             try:
-                if k=="five" and q.get("state") in ("idle","unknown"):
+                if q.get("account") and q.get("state")=="unknown" and not quota_unavailable:
+                    window_line=("窗口待确认 · 暂不提交" if used is not None else "该工作区未返回可核实的额度")
+                elif k=="five" and q.get("state") in ("idle","unknown"):
                     window_line=opening_wait_caption(q,store.get("last_anchor"),enabled=store.get("timer"),
                                       paused=store.get("paused"),now=time(),diagnostics=diagnostic)
                 elif k=="five" and q.get("state")=="active" and not (type(reset) in (int,float) and reset>time()):
@@ -1202,8 +1216,9 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
     last_opening_signature=None
     def opening_signature():
         try:
-            rows=store.openings()
-            return tuple(tuple(row.get(k) for k in ("ts","reset","model","effort","total","input","cached","output","reasoning","state","turn_status",
+            opening_scope.update()
+            rows=opening_scope.openings()
+            return opening_scope.key,tuple(tuple(row.get(k) for k in ("ts","reset","model","effort","total","input","cached","output","reasoning","state","turn_status",
                 "five_before","five_after","week_before","week_after","five_reset_before","five_reset_after",
                 "week_reset_before","week_reset_after","after_at","confirmed_at")) for row in rows)
         except Exception:
@@ -1227,7 +1242,7 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             elif key==str(opening):
                 signature=opening_signature()
                 if refresh_opening is None:
-                    refresh_opening=opening_usage_ui.build(opening,store)
+                    refresh_opening=opening_scope.build(opening,opening_usage_ui.build)
                 elif (signature is None or signature!=last_opening_signature
                       or previous_revision is None or minute!=previous_revision[1]):
                     refresh_opening()

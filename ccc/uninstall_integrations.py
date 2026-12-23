@@ -119,11 +119,13 @@ def data_plan(folder):
                 continue
             if DATABASE.fullmatch(p.name) and ccc_db(p):
                 found.append(p)
-            elif p.name == "model-ladder-v1.json" and p.stat().st_size < 2_000_000:
+            elif p.name in ("model-ladder-v1.json","model-ladder-v1-arena_vision.json","model-ladder-v1-arena_writing.json") and p.stat().st_size < 2_000_000:
+                owned_tracks = ({"epoch_mirrorcode","epoch_gpqa","epoch_eci"} if p.name=="model-ladder-v1.json"
+                                else {p.stem.removeprefix("model-ladder-v1-")})
                 j = json.loads(p.read_text(encoding="utf-8-sig"))
                 if (isinstance(j, dict) and j.get("version") == 1
                         and isinstance(j.get("tracks"), dict)
-                        and set(j["tracks"]) == {"epoch_mirrorcode", "epoch_gpqa", "epoch_eci"}
+                        and set(j["tracks"]) == owned_tracks
                         and all(isinstance(v, dict) and v.get("source") == k
                                 and isinstance(v.get("rows"), list)
                                 for k, v in j["tracks"].items())):

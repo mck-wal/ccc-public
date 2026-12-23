@@ -23,7 +23,7 @@ class LiveRenderSmoke(unittest.TestCase):
                 now = int(time())
                 with store.lock, store.db:
                     store.db.executemany(
-                        "insert into samples values(?,?,?,?,?)",
+                        "insert into samples(ts,five,week,five_reset,week_reset) values(?,?,?,?,?)",
                         [(now - i*300, (59-i)%100, 72, now+(i//60-1)*18000, now+86400)
                          for i in range(1600)],
                     )

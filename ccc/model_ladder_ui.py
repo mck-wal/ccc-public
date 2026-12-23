@@ -14,8 +14,8 @@ from .clock_ui import format_dt
 from .dashboard import BG, PANEL, LINE, INK, SOFT, BLUE, GREEN, GOLD
 from .typography import font
 
-TABS = ("编程", "推理", "视觉", "写作", "综合")
-CATEGORIES = {"coding":"编程", "code":"编程", "reasoning":"推理", "vision":"视觉", "writing":"写作", "general":"综合"}
+TABS = ("综合", "编程", "推理", "视觉理解", "写作")
+CATEGORIES = {"coding":"编程", "code":"编程", "reasoning":"推理", "vision":"视觉理解", "writing":"写作", "general":"综合"}
 ALL = "全部厂商"
 
 
@@ -37,6 +37,10 @@ def format_value(value, unit="", digits=1):
     return (text.rstrip("0").rstrip(".") if digits else text) + unit
 
 
+def metric_label(unit):
+    return {"index":"ECI 指数", "rating":"Arena 评分"}.get(unit, "得分率")
+
+
 def local_clock(value):
     try:
         if isinstance(value, (int, float)):
@@ -55,7 +59,7 @@ def ranked_rows(rows, provider=ALL, query=""):
                 and (not query or query in " ".join(str(r.get(k) or "") for k in
                     ("model","provider","effort","configuration")).casefold()))
     return sorted((r for r in rows if matches(r)),key=lambda r:(
-        numeric(r.get("score")) is None,-(numeric(r.get("score")) or 0),str(r.get("model")),str(r.get("id"))))
+        r.get("rank", 0), numeric(r.get("score")) is None,-(numeric(r.get("score")) or 0),str(r.get("model")),str(r.get("id"))))
 
 
 def toggle(selection, model_id):
@@ -107,7 +111,7 @@ class ModelLadder(tk.Frame):
         self.first,self.remainder,self.compact,self.window = 0,0,None,None
         self.bodyfont = tkfont.Font(self,font=font("body"))
         self.subfont = tkfont.Font(self,font=font("caption"))
-        self.category = tk.StringVar(self,value="编程")
+        self.category = tk.StringVar(self,value=TABS[0])
         self.provider,self.query = tk.StringVar(self,value=ALL),tk.StringVar(self)
         self.status = tk.StringVar(self)
         self.columnconfigure(0,weight=1)
@@ -115,7 +119,7 @@ class ModelLadder(tk.Frame):
         top = tk.Frame(self,bg=BG); top.grid(row=0,column=0,sticky="ew",pady=(0,7))
         self.tabs = {}
         for cat in TABS:
-            btn=ttk.Button(top,text=cat,width=4,command=lambda c=cat:self.select_category(c))
+            btn=ttk.Button(top,text=cat,width=8 if cat=="视觉理解" else 5,command=lambda c=cat:self.select_category(c))
             btn.pack(side="left",padx=(0,3)); self.tabs[cat]=btn
         self.fetch_btn=ttk.Button(top,text="更新榜单",command=self.fetch)
         self.fetch_btn.pack(side="right")
@@ -156,7 +160,7 @@ class ModelLadder(tk.Frame):
         for key in ("<MouseWheel>","<Button-4>","<Button-5>"):
             self.gridview.bind(key,self.wheel)
         self.bind("<Destroy>",self.close,add="+")
-        self.select_category("编程")
+        self.select_category(TABS[0])
 
     def close(self,e):
         if e.widget is self:
@@ -189,7 +193,8 @@ class ModelLadder(tk.Frame):
         self.source_btn.configure(state="normal" if self.source else "disabled")
         date=self.snap.get("newest_date") or ""
         dt=local_clock(self.snap.get("updated_at"))
-        self.foot.configure(text=(f"最新{self.snap.get('date_kind','记录日期')}：{date or '未提供'}　｜　快照时间：{dt}" if rows else "未测不记零分；不同测试的成绩不混排。"))
+        self.foot.configure(text=((f"公开数据集版本：{date}　｜　获取时间：{dt}　｜　官网榜单可能更新更快。" if self.snap.get("unit")=="rating" else
+                                  f"最新{self.snap.get('date_kind','记录日期')}：{date or '未提供'}　｜　快照时间：{dt}") if rows else "未测不记零分；不同测试的成绩不混排。"))
         self.status.set(self.latest_error.get(self.source,"") or ("仅在点击获取或更新时访问公开榜单。" if self.source else "此维度尚无已接入的可比数据。"))
         self.filter_rows()
 
@@ -213,7 +218,7 @@ class ModelLadder(tk.Frame):
                     if k!=src:
                         try:self.cache[k]=self.api.load_cached(source=k) or self.cache[k]
                         except (ValueError,OSError):pass
-                        self.latest_error.pop(k,None)
+                        if src.startswith("epoch_") and k.startswith("epoch_"): self.latest_error.pop(k,None)
             else:self.latest_error[src]="更新失败，仍显示上次快照。" if self.cache.get(src) else "暂时无法取得榜单，请稍后重试。"
             self.apply_snapshot()
         if self.pending:self.poll_id=self.after(100,self.poll)
@@ -223,7 +228,7 @@ class ModelLadder(tk.Frame):
         self.first=self.active=0
         self.places=[]
         for i,r in enumerate(self.ranked):
-            self.places.append(self.places[-1] if i and r.get("score")==self.ranked[i-1].get("score") else i+1)
+            self.places.append(r.get("rank") or (self.places[-1] if i and r.get("score")==self.ranked[i-1].get("score") else i+1))
         self.count.configure(text=f"{len(self.ranked)} 条测试配置" if self.snap else "")
         self.schedule_paint();self.detail_update()
 
@@ -293,7 +298,7 @@ class ModelLadder(tk.Frame):
             v.create_text(x,y,text=msg,fill=fill,font=f or self.subfont,anchor=anchor)
         v.create_rectangle(0,0,w,hdr,fill="#222e39",outline="")
         text(px(10),hdr/2,"排名",SOFT);text(x,hdr/2,"模型 / 测试配置",SOFT)
-        if end>bar+px(18):text(bar,hdr/2,"ECI 指数" if self.snap.get("unit")=="index" else "得分率",SOFT)
+        if end>bar+px(18):text(bar,hdr/2,metric_label(self.snap.get("unit")),SOFT)
         text(w-px(13),hdr/2,"对比",SOFT,anchor="e")
         if not rows:
             msg=("暂无匹配：请调整筛选条件。" if self.snap else "暂无本地快照，点击「获取榜单」。") if self.source else "暂无可比数据，不参与排名。"
@@ -315,7 +320,7 @@ class ModelLadder(tk.Frame):
                 cy=y+self.rh*.5
                 v.create_rectangle(bar,cy-px(3),end,cy+px(3),fill=LINE,outline="")
                 v.create_rectangle(bar,cy-px(3),bar+(end-bar)*max(0,min(score,self.snap.get("axis_max",100)))/self.snap.get("axis_max",100),cy+px(3),fill=col,outline="")
-            text(w-px(36),y+self.rh*.5,format_value(score,"" if self.snap.get("unit")=="index" else "%",2),INK,anchor="e")
+            text(w-px(36),y+self.rh*.5,format_value(score,"%" if self.snap.get("unit")=="percent" else "",2),INK,anchor="e")
             bx=w-px(17);by=y+self.rh*.5
             v.create_rectangle(bx-px(6),by-px(6),bx+px(6),by+px(6),outline=col if selected else SOFT,fill=col if selected else "")
             if selected:v.create_line(bx-px(4),by,bx-px(1),by+px(3),bx+px(4),by-px(4),fill=BG,width=2)
@@ -354,8 +359,9 @@ class ModelLadder(tk.Frame):
         if not selected:
             add("点击榜单中的两行，比较同一测试下的具体配置。","muted")
             if self.snap:add("当前测试","name");add(str(self.snap.get("method") or "同源同口径比较。"))
-        indexed=self.snap.get("unit")=="index"
-        metric="指数" if indexed else "得分率"
+        unit=self.snap.get("unit")
+        indexed=unit in ("index","rating")
+        metric=metric_label(unit)
         if selected:
             widget._matrix.pack(before=widget._detail_body,fill="x",pady=(0,5))
             widget._cells[1][0].configure(text=metric)
@@ -374,15 +380,16 @@ class ModelLadder(tk.Frame):
         if len(selected)==2:
             a,b=(numeric(r.get("score")) for r in selected)
             if a is not None and b is not None:
-                add(("得分相同。" if abs(a-b)<1e-8 else f"{'A' if a>b else 'B'} 高 {abs(a-b):.2f} "+("指数点。" if indexed else "个百分点。"))+"只比较本项测试。")
+                add(("得分相同。" if abs(a-b)<1e-8 else f"{'A' if a>b else 'B'} 高 {abs(a-b):.2f} "+("评分点。" if unit=="rating" else ("指数点。" if indexed else "个百分点。")))+"只比较本项测试。")
             add("速度 / 成本　来源未提供","muted")
             add("")
         for n,r in enumerate(selected):
             add(f"{'AB'[n]}　{r['model']}","name")
             add(str(r.get("provider") or "未提供")+" · "+str(r.get("effort") or "推理强度未提供"),"muted")
             if r.get("configuration") and r["configuration"]!=r.get("model"):add(r["configuration"],"muted")
-            indexed=self.snap.get("unit")=="index"
-            add(("ECI 指数　" if indexed else "得分率　")+format_value(r.get("score"),"" if indexed else "%",2))
+            add(metric+"　"+format_value(r.get("score"),"" if indexed else "%",2))
+            if unit=="rating":
+                add(f"榜单名次　第 {r['rank']} 名　·　{r['votes']:,} 票","muted")
             if r.get("ci_low") is not None and r.get("ci_high") is not None:
                 add(f"来源区间　{format_value(r['ci_low'])} 至 {format_value(r['ci_high'])}","muted")
             if numeric(r.get("stderr_pct")) is not None:
@@ -414,9 +421,14 @@ class ModelLadder(tk.Frame):
                       font=font("body"),borderwidth=0,padx=14,pady=12)
         block.pack(fill="both",expand=True)
         url=source.get("url") or ""
-        block.insert("1.0","\n\n".join(str(p) for p in (source.get("title"),self.snap.get("method") or source.get("method") or "在同一个来源、测试和指标内排名，不和其他榜单相加。",self.foot.cget("text"),"速度和成本不计入排名，来源未提供时不估算。快照由 CCC 从公开数据整理。",self.snap.get("attribution",""),self.snap.get("license_url",""),url) if p))
+        block.insert("1.0","\n\n".join(str(p) for p in (source.get("title"),self.snap.get("method") or source.get("method") or "在同一个来源、测试和指标内排名，不和其他榜单相加。",self.foot.cget("text"),"速度和成本不计入排名，来源未提供时不估算。快照由 CCC 从公开数据整理。",self.snap.get("attribution",""),self.snap.get("license_url",""),self.snap.get("data_url",""),url,("独立参考："+source["reference_title"]+"。评分标准不同，不合并排名。" if source.get("reference_title") else "")) if p))
         block.configure(state="disabled")
         if urlsplit(url).scheme=="https":
-            ttk.Button(win,text="打开原始来源 ↗",command=lambda:webbrowser.open(url)).pack(pady=8)
+            links=ttk.Frame(win);links.pack(pady=8)
+            ttk.Button(links,text="原榜网页 ↗",command=lambda:webbrowser.open(url)).pack(side="left",padx=3)
+            if source.get("reference_url"):
+                from .model_ladder import ARENA_DATA_URL
+                ttk.Button(links,text="原始数据 ↗",command=lambda:webbrowser.open(ARENA_DATA_URL)).pack(side="left",padx=3)
+                ttk.Button(links,text="独立参考 ↗",command=lambda:webbrowser.open(source["reference_url"])).pack(side="left",padx=3)
         from .dialog_position import show_centered
         show_centered(win,self.winfo_toplevel())

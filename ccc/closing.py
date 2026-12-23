@@ -60,8 +60,15 @@ def check(engine, q):
                 continue
         # The running client must have the same account as the isolated quota probe.
         try:
-            if rpc.call("account/rateLimits/read",{},timeout=8).get("accountId")!=engine.owner:
+            live=rpc.call("account/rateLimits/read",{},timeout=8)
+            if live.get("accountId")!=engine.owner:
                 continue
+            if s.get("profile_user"):
+                from .workspaces import verify_bound_user
+                from .quota import dispatch_available
+                verify_bound_user(s,rpc.call("account/read",{"refreshToken":False},timeout=8),engine.owner,[live])
+                if not dispatch_available(live,q["pool"],engine.owner):
+                    continue
         except Exception:
             continue
         with s.lock,s.db:

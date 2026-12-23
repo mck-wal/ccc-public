@@ -282,7 +282,7 @@ def preview(home,store,open_tasks,task_action=None):
         menu.add_command(label="打开任务中心",command=open_tasks)
     def refresh():
         nonlocal last
-        all_rows=store.jobs(display=True)
+        all_rows=store.current_jobs(display=True)
         cfg=clock_config(store)
         by_id={j["id"]:j for j in all_rows}
         def timing(j):

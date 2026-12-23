@@ -131,14 +131,22 @@ def _snapshot(reply, pool):
         else:
             limit_type = limit_type.strip()
 
+    five = _window(bucket, "primary", _FIVE_MINUTES)
+    week = _window(bucket, "secondary", _WEEK_MINUTES)
+    # Only accept a reversed pair if BOTH durations are explicit and distinct.
+    if five is None and week is None:
+        alternate_five = _window(bucket, "secondary", _FIVE_MINUTES)
+        alternate_week = _window(bucket, "primary", _WEEK_MINUTES)
+        if alternate_five and alternate_week:
+            five, week = alternate_five, alternate_week
     return {
         "at": int(time.time()),
         "account_id": _text(reply.get("accountId")),
         "allowed": allowed,
         "spend_control": spend_control,
         "limit_type": limit_type,
-        "five": _window(bucket, "primary", _FIVE_MINUTES),
-        "week": _window(bucket, "secondary", _WEEK_MINUTES),
+        "five": five,
+        "week": week,
         "bucket": bucket,
     }
 

@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 from .typography import font as typefont, PRIMARY_INK, SECONDARY_INK, LABEL_INK, TIME_INK
+from .fee_layout import wrap_lines
 from .token_display import compact, exact
 from .token_pricing import summarize_prices
 from .usage_charts import number, usage_status_label
@@ -37,6 +38,7 @@ class UsageSessionScene:
         self._fonts = {r: tkfont.Font(root=canvas, font=typefont(r))
                        for r in ("caption", "label", "section")}
         self._fit = lru_cache(maxsize=3072)(self._fit_uncached)
+        self._money_lines = lru_cache(maxsize=512)(self._money_lines_uncached)
         self._line = max(f.metrics("linespace") for f in self._fonts.values())+4
         self._width = None
         self._rows, self._ends, self._positions = [], [], {}
@@ -91,6 +93,32 @@ class UsageSessionScene:
             else: hi=mid-1
         return text[:lo]+"…"
 
+    def _money_lines_uncached(self, text, role, width):
+        return wrap_lines(text, width, self._fonts[role].measure)
+
+    def _fee_lines(self, s, width):
+        scope, report, subtotal = self._price(s)
+        value = report[0].label
+        return (self._money_lines(value, "label", int((width-30)/self._cols)-8),
+                self._money_lines("筛选内 "+subtotal[0].label, "caption", width-34) if subtotal else ())
+
+    def _cost_lines(self,s,width):
+        scope, report, subtotal = self._price(s)
+        lines = [(part,"label",GREEN) for part in
+                 self._money_lines(f"{scope}  {report[0].label}","label",width-36)]
+        lines.append((f"已估 {report[0].known:,}/{report[0].seen:,} 轮 · 仅计本机已收录数据","caption",MUTED))
+        if subtotal is not None:
+            p = subtotal[0]
+            lines.extend((part,"caption",TIME_INK) for part in
+                         self._money_lines(f"筛选内 {p.label}（已估 {p.known:,}/{p.seen:,} 轮）","caption",width-36))
+        return lines
+
+    def _turn_fee_lines(self,s,j,width):
+        price_key = (s["key"],j)
+        if price_key not in self._turn_cache:
+            self._turn_cache[price_key] = summarize_prices((s["rows"][j],))[0].label
+        return self._money_lines(self._turn_cache[price_key], "label", int((width-34)/self._cols)-10)
+
     def measure(self, width):
         width=max(1,int(width))
         if width==self._width: return self._ends[-1] if self._ends else 0
@@ -110,14 +138,16 @@ class UsageSessionScene:
             self._rows.append((ident,kind,key,index,y,height));y+=height;self._ends.append(y)
         for sidx,session in enumerate(self.sessions):
             key=session["key"]
-            add("session",key,sidx,(5+8//self._cols+6//self._legend_cols)*unit+47, "")
+            fee_lines, subtotal_lines = self._fee_lines(session,width)
+            extra_lines = len(fee_lines)-1 + max(0, len(subtotal_lines)-1)
+            add("session",key,sidx,(5+8//self._cols+6//self._legend_cols+extra_lines)*unit+47, "")
             if key not in self.expanded:continue
-            add("price",key,sidx,4*unit+22,"")
+            add("price",key,sidx,(len(self._cost_lines(session,width))+1)*unit+22,"")
             items=session.get("rows",())
             n=min(len(items),max(0,int(self.limits.get(key,12))))
             for j in range(n):
                 row=items[j]
-                add("turn",key,(sidx,j),(1+16//self._cols)*unit+28,
+                add("turn",key,(sidx,j),(len(self._turn_fee_lines(session,j,width))+16//self._cols)*unit+28,
                     str(row.get("turn") or row.get("turn_id") or j))
             if n<len(items): add("more-turns",key,sidx,unit+22,"")
         if self.remaining:add("more-sessions",None,None,unit+22,"")
@@ -152,6 +182,7 @@ class UsageSessionScene:
         for ev in ("<Button-1>","<Button-3>","<Enter>","<Leave>"):
             self.canvas.tag_unbind(self._control_tag,ev)
         self._fit.cache_clear()
+        self._money_lines.cache_clear()
 
     def translated(self,dx,dy):
         """Notify after a host-level canvas.move('all', dx, dy)."""
@@ -251,10 +282,16 @@ class UsageSessionScene:
             a=(self._new_action("price",key,(scope,report),val) if j==3 else
                self._new_action("exact",key,f"{name}  {precise}",precise) if precise else None)
             self._text(xx,yy,name,"caption",MUTED,step-5,a)
-            self._text(xx,yy+u,val,"label",GREEN if j==3 else FG,step-5,a)
-        y+=8//self._cols*u
-        if subtotal is not None:self._text(x,y,"筛选内 "+subtotal[0].label,color=TIME_INK,space=r-x)
-        y+=u
+            if j==3:
+                fee_lines, subtotal_lines = self._fee_lines(s,w)
+                for line_idx,part in enumerate(fee_lines):
+                    self._text(xx,yy+(1+line_idx)*u,part,"label",GREEN,act=a)
+            else:
+                self._text(xx,yy+u,val,"label",FG,step-5,a)
+        y+=(8//self._cols+len(fee_lines)-1)*u
+        for i,part in enumerate(subtotal_lines):
+            self._text(x,y+i*u,part,color=TIME_INK)
+        y+=max(1,len(subtotal_lines))*u
         self._rect(x,y,r,y+5,TRACK)
         left=x;den=inp+out
         parts=(("非缓存输入",inp-cached,ORANGE),("缓存输入",cached,BLUE),("输出",out,PURPLE))
@@ -273,10 +310,11 @@ class UsageSessionScene:
     def _cost(self,s,h):
         scope,report,subtotal=self._price(s); total=report[0];u=self._line;x=18;r=self._width-14
         self._rect(7,0,self._width-7,h-6,BG,BORDER)
-        self._text(x,5,f"{scope}  {total.label}","label",GREEN,r-x)
-        self._text(x,5+u,f"已估 {total.known:,}/{total.seen:,} 轮 · 仅计本机已收录数据 · 非实际账单",color=MUTED,space=r-x)
-        if subtotal is not None:
-            p=subtotal[0];self._text(x,5+2*u,f"筛选内 {p.label}（已估 {p.known:,}/{p.seen:,} 轮）",color=TIME_INK,space=r-x)
+        for i,(part,role,color) in enumerate(self._cost_lines(s,self._width)):
+            if color==MUTED:
+                self._text(x,5+i*u,part,role,color,r-x)
+            else:
+                self._text(x,5+i*u,part,role,color)
         self._button(x,h-u-15,min(r,x+max(144,self._fonts["label"].measure("查看费用明细 ›")+20)),h-9,
                      "查看费用明细 ›","price",s["key"],(scope,report))
 
@@ -293,9 +331,8 @@ class UsageSessionScene:
         inp=number(row.get("input"));cached=min(inp,number(row.get("cached")));output=number(row.get("output"))
         nums=(("非缓存输入",inp-cached),("缓存读取",cached),("输出",output),
               ("其中：推理",number(row.get("reasoning"))),("总 Token",row.get("total") if row.get("total") is not None else inp+output))
+        fee_lines=self._turn_fee_lines(s,j,self._width)
         price_key=(key,j)
-        if price_key not in self._turn_cache:
-            self._turn_cache[price_key]=summarize_prices((row,))[0].label
         metrics=[(name,compact(n),exact(n)) for name,n in nums]+[
              ("耗时",_format_duration(row.get("duration_ms")),None),
              ("首 Token",_format_duration(row.get("first_ms")),None),
@@ -310,7 +347,11 @@ class UsageSessionScene:
             if precise and precise!=value:
                 both=f"{value}（{precise}）"
                 if self._fonts["label"].measure(both)<step-8:shown=both
-            self._text(xx,yy+u,shown,"label",GREEN if i==7 else FG,step-6,a)
+            if i==7:
+                for n,part in enumerate(fee_lines):
+                    self._text(xx,yy+(n+1)*u,part,"label",GREEN,act=a)
+            else:
+                self._text(xx,yy+u,shown,"label",FG,step-6,a)
 
     def _current(self):
         return next((t for t in self.canvas.gettags("current") if t in self._actions),None)
