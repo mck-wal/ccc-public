@@ -221,6 +221,8 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
         detail.pack(fill="x")
         explain(card,"five" if i==0 else "week",include_children=True)
         gauges.append((number,meter,detail))
+    from .workspace_strip import OtherWorkspaces
+    other_spaces=OtherWorkspaces(main,store,after_widget=cards)
     usage_entry=box(main,padx=15,pady=9,highlightbackground=LINE,highlightcolor=LINE,highlightthickness=1)
     usage_entry.pack(fill="x",pady=(8,0))
     explain(usage_entry,"usage",include_children=True)
@@ -1234,6 +1236,10 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
             # Time-relative ranges and transient read errors still get periodic updates.
             minute=int(time()//60) if key!=str(main) else None
             revision=(rev,minute,metadata)
+            if key==str(main):
+                # Check elapsed deadlines even when the datastore hasn't changed.
+                # No refresh of the actual quota or scheduler is triggered here.
+                other_spaces.update((rev,store.diagnostics.get("workspace_error")),time())
             previous_revision=page_revisions.get(key)
             if revision==previous_revision:
                 return

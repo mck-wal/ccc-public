@@ -244,6 +244,39 @@ class Store:
             plans=self.workspace_plans()
             return label(key,plans.get(key),plans)
 
+    def other_workspace_readings(self):
+        """Read only the bound person's other observed workspaces in this quota pool.
+
+        The verified login path owns these rows. Never discover credentials, infer
+        an identity from the plan, or fall back to unscoped pre-migration history.
+        """
+        from .workspaces import label
+        with self.lock:
+            active,pool=self.get("account"),self.get("pool")
+            current=self.get("quota")
+            if (not self.get("profile_user") or not _ACCOUNT_KEY.fullmatch(active or "")
+                    or not isinstance(current,dict) or current.get("account")!=active
+                    or current.get("pool")!=pool or self.diagnostics.get("workspace_error")):
+                return ()
+            history=self.db.execute("""select account,plan,observed,quota from workspaces
+                where pool=? and account<>? and observed>0 order by observed desc,account""",
+                (pool,active)).fetchall()
+        verified=[]
+        for key,plan,observed,raw in history:
+            if not _ACCOUNT_KEY.fullmatch(key or ""):
+                continue
+            try:
+                q=json.loads(raw)
+            except (ValueError,TypeError):
+                continue
+            if (not isinstance(q,dict) or q.get("account")!=key or q.get("pool")!=pool
+                    or q.get("state") not in ("active","idle","blocked")):
+                continue
+            verified.append((key,q.get("plan") or plan,observed,q))
+        keys=[active,*(item[0] for item in verified)]
+        return tuple((key,label(key,plan,keys),at,q["state"],q.get("five_used"),q.get("five_reset"))
+                     for key,plan,at,q in verified)
+
     def activate_workspace(self,account,pool,user,plan,previous):
         """Swap the durable per-workspace fences and invalidate all live metadata atomically."""
         from .workspaces import WorkspaceError
