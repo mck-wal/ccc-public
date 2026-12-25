@@ -62,6 +62,8 @@ def render(store,now=None):
             "上次读数    "+_stamp(last)+"    预计下次    "+(_stamp(due) if due>now else "等待读取"),
              "空闲时自动开启五小时窗口    "+timer,
         ]
+        if get("timer") and evidence.get("luna_opening") in ("running","unknown","waiting","pipe_busy"):
+            rows.append("LUNA 开窗互斥    "+("LUNA 正在接管，续作及预约不受影响" if evidence["luna_opening"]=="running" else "暂缓开窗，等候本机状态核实"))
         if q.get("reason") or evidence.get("workspace_error"):
             rows.append("暂停提交原因    "+(evidence.get("workspace_error") or q["reason"]))
         if owner and anchor.get("account")==owner:

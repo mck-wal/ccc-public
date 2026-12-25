@@ -1209,6 +1209,11 @@ def build(root,store,wake,autostart_get,autostart_set,quit_app,tip_callback=None
                 detail.configure(text=window_line,fg=(GOLD if quota_unavailable else INK if reset and used is not None else MUTED))
             except (OSError,OverflowError,TypeError,ValueError):
                 detail.configure(text="重置时间待确认")
+        luna_state=diagnostic.get("luna_opening") if store.get("timer") else None
+        timer_label=("自动开窗（LUNA 接管）" if luna_state=="running" else
+                     "自动开窗（等待 LUNA 核实）" if luna_state in ("unknown","waiting","pipe_busy") else "空闲时自动开启五小时窗口")
+        if switches["timer"].cget("text")!=timer_label:
+            switches["timer"].configure(text=timer_label)
         switches["wrap_enabled"].configure(text=f"五小时剩余 {store.get('wrap_at')}% 时提醒收尾")
         refresh_page()
         root.after(1000,update)

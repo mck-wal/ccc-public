@@ -27,10 +27,11 @@ class TestHolidayEvidence(unittest.TestCase):
         self.assertNotIn("official", row[2])
 
     def test_january_was_offer_end_not_a_new_reset(self):
+        # January 1 was only the expiration of the temporary double allowance,
+        # not a precedent for a separate or recurring reset.
         for year in (2026, 2027):
-            row = holiday_row(date(year, 1, 1))
-            self.assertEqual("holiday", row[0])
-            self.assertIn("不是另一次重置的证明", row[2]["detail"])
+            self.assertIsNone(holiday_row(date(year, 1, 1)))
+        self.assertIn("到 1 月 1 日", holiday_row(date(2025, 12, 25))[2]["detail"])
 
     def test_observation_never_enters_history_next_or_stats(self):
         day = date(2026, 12, 25)

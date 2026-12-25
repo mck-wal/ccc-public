@@ -57,7 +57,14 @@ def opening_wait_caption(q, anchor, *, enabled, paused, now, diagnostics=None):
         if diagnostics.get("opening_phase") == "accepted":
             return "已受理 · 等待额度确认"
         return "提交结果待核对 · 暂不重复发送"
+    luna=diagnostics.get("luna_opening")
+    if luna=="running":
+        return "LUNA 正在接管开窗 · CCC 未提交"
+    if luna in ("unknown","waiting","pipe_busy"):
+        return "等待 LUNA 状态核实 · CCC 暂缓开窗"
     phase = diagnostics.get("opening_phase")
+    if phase=="luna":
+        return diagnostics.get("opening_detail") or "等待 LUNA 检查结束 · CCC 暂缓开窗"
     retry_at = diagnostics.get("opening_retry_at")
     if phase == "work_wait":
         return "等待业务任务的额度回读 · 未另发开窗请求"

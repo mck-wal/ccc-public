@@ -5,7 +5,7 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from .catalog import model_route
-from . import native_sections, owner_queue, desktop_presence
+from . import native_sections, owner_queue, desktop_presence, luna_presence
 from .detect import Watch
 from .workspaces import WorkspaceError, reconcile_login, verify_bound_user, restriction
 from .quota import QuotaAccountChanged
@@ -201,7 +201,17 @@ class Engine:
         self.external_cursor=0
         self.tracking_cursor=0
         self.retry=0
-        self._presence_reader=desktop_presence.read if getattr(api,"Rpc",None) is Rpc else None
+        production=getattr(api,"Rpc",None) is Rpc
+        self._presence_reader=desktop_presence.read if production else None
+        self._luna_gate=luna_presence.Gate() if production else None
+        self._luna_pipe=luna_presence.reserve_pipe
+        self._luna_state="unknown"
+        self._luna_due=0
+        self._luna_logged=None
+        self._luna_log_at=0
+        self._opening_lease=None
+        self._opening_lease_at=None
+        self._opening_lease_until=0
         self._desktop="unknown"
         self._last_known_desktop=None
         self._presence_due=0
@@ -768,11 +778,76 @@ class Engine:
         self.next_read=min(self.next_read,self.next_opening)
         self._opening_status("work_wait",detail,self.next_opening)
 
+    def _check_luna(self,force=False):
+        if self._luna_gate is None:
+            return "clear"
+        now=self.now()
+        if not force and now<self._luna_due:
+            return self._luna_state
+        state=self._luna_gate.sample()
+        with self.s.lock:
+            old=self._luna_state
+            self._luna_state=state
+            self._luna_due=now+10
+            self.s.report_status(luna_opening=state)
+            blocked=state!="clear"
+            if (self.s.get("timer") and state in ("running","clear","unknown")
+                    and state!=self._luna_logged and (state=="running" or state=="clear" or now-self._luna_log_at>=300)):
+                # Unknown/read failures can be noisy; never log on each polling tick.
+                if state=="running":
+                    self.s.log("LUNA 正在接管开窗；CCC 仅让位开窗功能，续作与预约照常")
+                elif state=="clear" and self._luna_logged is not None:
+                    self.s.log("已确认 LUNA 未运行；CCC 恢复自动开窗条件核验")
+                elif state=="unknown":
+                    self.s.log("LUNA 运行状态未核实；CCC 保守暂缓自动开窗")
+                self._luna_logged=state
+                self._luna_log_at=now
+            if not blocked and old!="clear" and self._opening_phase=="luna" and self._opening_thread is None:
+                self.next_opening=0
+                self._clear_opening_retry()
+                self.next_read=0
+                self._opening_status("","LUNA 未运行；重新核实开窗条件")
+        return state
+
+    @staticmethod
+    def _luna_reason(state):
+        return ("LUNA 正在接管自动开窗；未提交" if state=="running" else
+                "等待确认 LUNA 未运行；未提交" if state=="waiting" else
+                "LUNA 运行状态未核实；保守暂缓开窗")
+
+    def _require_luna_absent(self):
+        state=self._check_luna(force=True)
+        if state!="clear":
+            raise OpeningDeferred(self._luna_reason(state),"luna",15)
+
+    def _close_luna_lease(self):
+        lease,self._opening_lease=self._opening_lease,None
+        self._opening_lease_at=None
+        self._opening_lease_until=0
+        if lease is not None:
+            lease.close()
+
+    def _review_luna_lease(self):
+        if (self._opening_lease is None or self._opening_work is not None
+                or self._opening_thread is not None and self._opening_thread is not threading.current_thread()):
+            return
+        seen=self.s.get("last_anchor")
+        if (self.stop.is_set() or self._opening_lease_at is None
+                or time.monotonic()>=self._opening_lease_until
+                or (seen.get("at")==self._opening_lease_at and seen.get("confirmed_reset"))):
+            self._close_luna_lease()
+
     def _maybe_open(self,probe,q):
-        if (self._opening_thread is not None or self._opening_work is not None
+        self._review_luna_lease()
+        if (self._opening_thread is not None or self._opening_work is not None or self._opening_lease is not None
                 or self.now()<self.next_opening
                 or self.s.get("paused") or not self.s.get("timer")
                 or self.stop.is_set() or not opening_can_reserve(self.s.get("last_anchor"),q,self.now())):
+            return
+        state=self._check_luna(force=True)
+        if state!="clear":
+            self.next_opening=self.now()+15
+            self._opening_status("luna",self._luna_reason(state),self.next_opening)
             return
         at=self.now()
         until=self._work_readback_deadline(q,at)
@@ -868,6 +943,7 @@ class Engine:
         attempted_at=None
         def before_send():
             nonlocal attempted_at
+            self._require_luna_absent()
             read=reader or self.probe
             read_started=self.now()
             latest=read(probe)
@@ -913,6 +989,16 @@ class Engine:
                     if seen and not seen.get("confirmed_reset"):
                         raise OpeningDeferred("已有未核实的开窗请求；只复查，不重复提交","pending",20)
                     raise OpeningDeferred("上次开窗边界尚未核实跨过；未提交，将自动复查")
+                if self._luna_gate is not None:
+                    self._require_luna_absent()
+                    lease=self._luna_pipe()
+                    if lease is None:
+                        self.s.report_status(luna_opening="pipe_busy")
+                        raise OpeningDeferred("LUNA 检查通道正在使用或未核实；未提交","luna",30)
+                    self._opening_lease=lease
+                    self._opening_lease_until=time.monotonic()+150
+                    # Handle GUI startup while acquiring the shared pipe, before durable send intent.
+                    self._require_luna_absent()
                 if not self.s.reserve_opening(at,{"account":latest["account"],"pool":latest["pool"],
                         "at":at,"uncertain":True},expected_anchor=seen,
                         model=getattr(probe,"pulse_model",None),effort=getattr(probe,"pulse_effort",None),
@@ -923,6 +1009,8 @@ class Engine:
                         week_reset_before=_quota_reset(latest.get("week_reset"))):
                     raise OpeningDeferred("开窗记录在提交前发生变化；只复查，不重复提交","pending",5)
                 attempted_at=at  # the durable fence exists, even if a later operation fails
+                if self._opening_lease is not None:
+                    self._opening_lease_at=at
                 if seen and not seen.get("confirmed_reset") and _new_idle_cycle(seen,latest,at):
                     self.s.log("上次开窗请求已跨过完整五小时，仍记为未确认；已实测新窗口空闲，单独申请本轮计时")
                 self.pulse_in_flight=True
@@ -934,13 +1022,17 @@ class Engine:
                     isinstance(ref.get(k),str) and ref[k] for k in ("thread_id","turn_id")):
                 raise RuntimeError("Opening receipt is incomplete")
         except Exception as exc:
+            if attempted_at is None:
+                self._close_luna_lease()
             if q["account"]!=self.s.get("account"):
                 if attempted_at is not None:
                     self.s.mark_opening_uncertain(attempted_at)
                 self.wake(force=True)
                 return None
             if attempted_at is None and isinstance(exc,OpeningDeferred):
-                self.s.log(str(exc))
+                if exc.phase!="luna" or self.now()-self._notice_times.get("luna_opening_defer",0)>=180:
+                    self.s.log(str(exc))
+                    if exc.phase=="luna":self._notice_times["luna_opening_defer"]=self.now()
                 if exc.phase=="work_wait":
                     self._wait_for_work_readback(str(exc),exc.delay)
                 elif exc.phase=="retry":
@@ -995,9 +1087,11 @@ class Engine:
     def _close_opening(self):
         self._opening_work=None
         self.pulse_in_flight=False
+        self._review_luna_lease()
 
     def _poll_opening(self):
         if self._opening_work is None:
+            self._review_luna_lease()
             return
         probe,ref,at,deadline=self._opening_work
         close=False
@@ -1110,6 +1204,8 @@ class Engine:
             _,_,at,_=self._opening_work
             self.s.mark_opening_uncertain(at,preserve_status=True)
             self._close_opening()
+        if self.stop.is_set():
+            self._close_luna_lease()
     def client_for(self,kind):
         return self._lanes.get(kind,{}).get("client")
     def client_for_job(self,j):
@@ -1808,6 +1904,8 @@ class Engine:
             return 0
         now=self.now()
         self._check_desktop(now)
+        if self.s.get("timer"):
+            self._check_luna()
         if self.s.resume_if_due(now):
             self.next_read=0
         self.s.expire_waits(now)
@@ -1925,6 +2023,8 @@ class Engine:
             owner=self.owner if self.snap.get("account")==self.s.get("account") else None
             if self.s.backfill.step(self.s,self.watch,owner):
                 delay=min(.35,delay)
+        if self._luna_gate is not None and self.s.get("timer"):
+            delay=min(delay,10)
         return min(2,delay) if (self.active or self._opening_work is not None) else delay
     def run(self):
         self._async_jobs=True
